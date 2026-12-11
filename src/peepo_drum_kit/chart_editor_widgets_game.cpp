@@ -450,16 +450,16 @@ namespace PeepoDrumKit
 			if (!it.IsBar)
 				return ControlFlow::Continue;
 
-			if (!VisibleOrDefault(barLineChangeIt.Next(course.BarLineChanges.Sorted, it.Beat)))
+			if (!VisibleOrDefault(barLineChangeIt.Next(course.BarLineChanges, it.Beat)))
 				return ControlFlow::Continue;
 
 			const Time time = course.TempoMap.BeatToTime(it.Beat);
-			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, it.Beat));
-			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, it.Beat));
-			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, it.Beat));
+			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed, it.Beat));
+			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges, it.Beat));
+			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes, it.Beat));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
 			perBarFunc(ForEachBarLaneData { it.Beat, time,
-				TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, it.Beat)),
+				TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo, it.Beat)),
 				hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollType,
 				it.BarIndex });
 
@@ -489,18 +489,18 @@ namespace PeepoDrumKit
 			const Time head = (course.TempoMap.BeatToTime(beat) + note.TimeOffset);
 			const Beat beatTail = (note.BeatDuration > Beat::Zero()) ? (beat + note.BeatDuration) : beat;
 			const Time tail = (note.BeatDuration > Beat::Zero()) ? (course.TempoMap.BeatToTime(beatTail) + note.TimeOffset) : head;
-			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beat));
-			const Complex hiSpeedTail = !rollStretch ? hiSpeed : HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beatTail));
-			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beat));
-			const Complex scrollSpeedTail = !rollStretch ? scrollSpeed : ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beatTail));
-			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beat));
-			const auto scrollTypeTail = !rollStretch ? scrollType : ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beatTail));
+			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed, beat));
+			const Complex hiSpeedTail = !rollStretch ? hiSpeed : HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed, beatTail));
+			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges, beat));
+			const Complex scrollSpeedTail = !rollStretch ? scrollSpeed : ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges, beatTail));
+			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes, beat));
+			const auto scrollTypeTail = !rollStretch ? scrollType : ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes, beatTail));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
 			const Complex hiSpeedAdaptedTail = !rollStretch ? hiSpeedAdapted : (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeedTail;
-			const Tempo tempo = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beat));
-			const Tempo tempoTail = !rollStretch ? tempo : TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
-			const auto sudden = SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beat));
-			const auto suddenTail = !rollStretch ? sudden : SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beatTail));
+			const Tempo tempo = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo, beat));
+			const Tempo tempoTail = !rollStretch ? tempo : TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo, beatTail));
+			const auto sudden = SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges, beat));
+			const auto suddenTail = !rollStretch ? sudden : SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges, beatTail));
 
 			perNoteFunc(ForEachNoteLaneData {
 				{

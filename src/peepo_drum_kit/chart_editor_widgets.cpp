@@ -1507,7 +1507,7 @@ namespace PeepoDrumKit
 				}
 
 				if (it.List == GenericList::ScrollChanges || it.List == GenericList::HiSpeedChanges)
-					out.BaseScrollTempo = TempoOrDefault(scrollTempoChangeIt.Next(course.TempoMap.Tempo.Sorted, out.MemberValues.BeatStart()));
+					out.BaseScrollTempo = TempoOrDefault(scrollTempoChangeIt.Next(course.TempoMap.Tempo, out.MemberValues.BeatStart()));
 			});
 
 			// get event count

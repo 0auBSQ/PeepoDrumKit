@@ -225,15 +225,6 @@ using PeepoDrumKit::HiSpeedChange;
 using PeepoDrumKit::TimeSignatureChange;
 
 template <typename T>
-struct BeatSortedForwardIterator
-{
-	size_t LastIndex = 0;
-
-	const T* Next(const std::vector<T>& sortedList, Beat nextBeat);
-	inline T* Next(std::vector<T>& sortedList, Beat nextBeat) { return const_cast<T*>(Next(std::as_const(sortedList), nextBeat)); }
-};
-
-template <typename T>
 struct BeatSortedList
 {
 	using value_type = T;
@@ -241,11 +232,15 @@ struct BeatSortedList
 	std::vector<T> Sorted;
 
 public:
-	using HeadAtAfterType = std::tuple<typename std::vector<T>::const_iterator, typename std::vector<T>::const_iterator, typename std::vector<T>::const_iterator>;
-	HeadAtAfterType GetHeadAtAfter(Beat beat) const;
+	using const_iterator = typename std::vector<T>::const_iterator;
+	using HeadAtAfterType = std::tuple<const_iterator, const_iterator, const_iterator>;
+	HeadAtAfterType GetHeadAtAfter(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt) const;
 
-	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> T* TryFindNearestFromBeat(Beat beat);
-	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> const T* TryFindNearestFromBeat(Beat beat) const;
+	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> T* TryFindNearestFromBeat(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt)
+	{
+		return const_cast<T*>(static_cast<const BeatSortedList<T>*>(this)->TryFindNearestFromBeat<UseBefore, UseExact, UseAfter, PreferLatest>(beat));
+	}
+	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> const T* TryFindNearestFromBeat(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt) const;
 
 	template <b8 Inclusive = true, b8 PreferLatest = true>
 	T* TryFindLastAtBeat(Beat beat) { return TryFindNearestFromBeat<true, Inclusive, false, PreferLatest>(beat); }
@@ -295,6 +290,15 @@ public:
 	inline size_t size() const { return Sorted.size(); }
 	inline T& operator[](size_t index) { return Sorted[index]; }
 	inline const T& operator[](size_t index) const { return Sorted[index]; }
+};
+
+template <typename T>
+struct BeatSortedForwardIterator
+{
+	size_t LastIndex = 0;
+
+	const T* Next(const BeatSortedList<T>& sortedList, Beat nextBeat);
+	inline T* Next(BeatSortedList<T>& sortedList, Beat nextBeat) { return const_cast<T*>(Next(std::as_const(sortedList), nextBeat)); }
 };
 
 struct TempoMapAccelerationStructure
@@ -354,7 +358,7 @@ public:
 
 		for (i32 barIndex = 0; /*barIndex < MAX_BAR_COUNT*/; barIndex++)
 		{
-			const TimeSignatureChange* thisChange = signatureChangeIt.Next(Signature.Sorted, beatIt);
+			const TimeSignatureChange* thisChange = signatureChangeIt.Next(Signature, beatIt);
 			TimeSignature thisSignature = (thisChange == nullptr) ? FallbackTimeSignature : thisChange->Signature;
 			if (!IsTimeSignatureSupported(thisSignature)) thisSignature = FallbackTimeSignature;
 
@@ -381,45 +385,27 @@ public:
 };
 
 template <typename T>
-inline const T* BeatSortedForwardIterator<T>::Next(const std::vector<T>& sortedList, Beat nextBeat)
-{
-	const T* next = nullptr;
-	for (size_t i = LastIndex; i < sortedList.size(); i++)
-	{
-		if (Beat beat = GetBeat(sortedList[i]); beat <= nextBeat)
-			next = &sortedList[i];
-		else if (beat > nextBeat)
-			break;
-	}
-	if (next != nullptr)
-		LastIndex = ArrayItToIndex(next, &sortedList[0]);
-	return next;
-}
-
-template <typename T>
-typename BeatSortedList<T>::HeadAtAfterType BeatSortedList<T>::GetHeadAtAfter(Beat beat) const
+typename BeatSortedList<T>::HeadAtAfterType BeatSortedList<T>::GetHeadAtAfter(Beat beat, std::optional<typename std::vector<T>::const_iterator> start, std::optional<typename std::vector<T>::const_iterator> end) const
 {
 	// binary search
-	auto head = std::begin(Sorted);
-	if (head == Sorted.end()) // empty
+	if (!start.has_value())
+		start = std::begin(Sorted);
+	if (!end.has_value())
+		end = std::end(Sorted);
+	auto head = start.value();
+	if (head == end.value()) // empty
 		return { head, head, head };
 	T target = *head; // copy to ensure a valid value
 	SetBeat(beat, target);
-	auto [atOrAfter, after] = std::equal_range(head, std::end(Sorted), target, [](const T& lhs, const T& rhs) { return GetBeat(lhs) < GetBeat(rhs); });
+	auto [atOrAfter, after] = std::equal_range(head, end.value(), target, [](const T& lhs, const T& rhs) { return GetBeat(lhs) < GetBeat(rhs); });
 	return { head, atOrAfter, after };
 }
 
 template <typename T> template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest>
-T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat)
-{
-	return const_cast<T*>(static_cast<const BeatSortedList<T>*>(this)->TryFindNearestFromBeat<UseBefore, UseExact, UseAfter, PreferLatest>(beat));
-}
-
-template <typename T> template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest>
-const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
+const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat, std::optional<typename std::vector<T>::const_iterator> start, std::optional<typename std::vector<T>::const_iterator> end) const
 {
 	// binary search
-	auto [head, atOrAfter, after] = GetHeadAtAfter(beat);
+	auto [head, atOrAfter, after] = GetHeadAtAfter(beat, start, end);
 
 	if constexpr (UseExact) {
 		if (atOrAfter != after) { // found exact
@@ -437,8 +423,9 @@ const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
 		if (atOrAfter != head) { // before-element exists
 			if constexpr (PreferLatest) {
 				ptrBefore = std::addressof(*(atOrAfter - 1));
-			} else { // first at the beat of before-element
-				auto [headBefore, atOrAfterBefore, afterBefore] = GetHeadAtAfter(GetBeat(*(atOrAfter - 1)));
+			}
+			else { // first at the beat of before-element
+				auto [headBefore, atOrAfterBefore, afterBefore] = GetHeadAtAfter(GetBeat(*(atOrAfter - 1)), start, end);
 				ptrBefore = std::addressof(*atOrAfterBefore);
 			}
 		}
@@ -450,7 +437,7 @@ const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
 	if constexpr (UseAfter) {
 		if (after != std::cend(Sorted)) { // after-element exists
 			if constexpr (PreferLatest) { // last at the beat of after-element
-				auto [headAfter, atOrAfterAfter, afterAfter] = GetHeadAtAfter(GetBeat(after));
+				auto [headAfter, atOrAfterAfter, afterAfter] = GetHeadAtAfter(GetBeat(after), start, end);
 				ptrAfter = std::addressof(*(afterAfter - 1));
 			} else {
 				ptrAfter = std::addressof(*after);
@@ -475,6 +462,26 @@ const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
 		return ptrAfter;
 	else
 		return ptrBefore;
+}
+
+template <typename T>
+inline const T* BeatSortedForwardIterator<T>::Next(const BeatSortedList<T>& sortedList, Beat nextBeat)
+{
+	const T* next = nullptr;
+	size_t tries = sortedList.size(); // ensure O(log(n)) steps
+	for (size_t i = LastIndex; i < sortedList.size() && (tries >>= 1); i++)
+	{
+		if (Beat beat = GetBeat(sortedList[i]); beat <= nextBeat)
+			next = &sortedList[i];
+		else if (beat > nextBeat)
+			break;
+	}
+	if (!tries)
+		next = sortedList.TryFindNearestFromBeat<true, true, false, true>(nextBeat, std::begin(sortedList.Sorted) + LastIndex);
+
+	if (next != nullptr)
+		LastIndex = ArrayItToIndex(next, &sortedList[0]);
+	return next;
 }
 
 // overlapping contacting edge:
