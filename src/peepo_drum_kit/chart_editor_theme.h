@@ -98,6 +98,7 @@ namespace PeepoDrumKit
 	inline u32 TimelineGridSnapTupletLineColor = 0x1A22BBBC;
 	inline u32 TimelineGridSnapQuintupletLineColor = 0x1AB3BC22;
 	inline u32 TimelineGridSnapSeptupletLineColor = 0x1AFF97FF;
+	inline u32 TimelineGridSnapHigherTupletLineColor = 0x1A9797FF;
 
 	inline u32 TimelineBoxSelectionBackgroundColor = 0x262E8F5E;
 	inline u32 TimelineBoxSelectionBorderColor = 0xFF2E8F5E;

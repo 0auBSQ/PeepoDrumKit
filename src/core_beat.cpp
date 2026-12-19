@@ -161,12 +161,7 @@ struct LargeBeat
 	{
 		assert(!D.Empty());
 		if (N.Empty()) return Beat::Zero();
-		Natural gcd = Natural::GCD(N, D), unused;
-		if (gcd.Small() != 1)
-		{
-			N = N.Divide(gcd, unused);
-			D = D.Divide(gcd, unused);
-		}
+		Simplify();
 		if (N.Small() <= INT64_MAX && D.Small() <= INT64_MAX)
 			return { (Negative ? -1 : 1) * static_cast<i64>(N.Small()), static_cast<i64>(D.Small()) - 1 };
 		static std::set<LargeBeat> values;
@@ -184,6 +179,19 @@ struct LargeBeat
 		if (a.Negative == b.Negative) return LargeBeat{ a.Negative, left + right, a.D * b.D }.Store();
 		if (left < right) return LargeBeat{ b.Negative, right - left, a.D * b.D }.Store();
 		return LargeBeat{ a.Negative, left - right, a.D * b.D }.Store();
+	}
+
+	// manual simplification methods
+	void Simplify()
+	{
+		if (D.Empty() || N.Empty())
+			return;
+		Natural gcd = Natural::GCD(N, D), unused;
+		if (gcd.Small() != 1)
+		{
+			N = N.Divide(gcd, unused);
+			D = D.Divide(gcd, unused);
+		}
 	}
 };
 
@@ -382,23 +390,26 @@ size_t RequiredSlots(const std::vector<Beat>& positions, std::string& exact)
 	return 0;
 }
 
-Beat FloorBeatToGrid(Beat beat, Beat grid)
+std::tuple<Beat, i64> FloorBeatToGridWithIdx(Beat beat, Beat grid)
 {
-	const Beat base = grid * Whole(beat.Ratio(grid));
-	return beat < base ? base - grid : base;
+	const i64 idx = Whole(beat.Ratio(grid));
+	const Beat base = grid * idx;
+	return beat < base ? std::tuple{ base - grid, idx - 1 } : std::tuple{ base, idx };
 }
 
-Beat CeilBeatToGrid(Beat beat, Beat grid)
+std::tuple<Beat, i64> CeilBeatToGridWithIdx(Beat beat, Beat grid)
 {
-	const Beat base = grid * Whole(beat.Ratio(grid));
-	return beat > base ? base + grid : base;
+	const i64 idx = Whole(beat.Ratio(grid));
+	const Beat base = grid * idx;
+	return beat > base ? std::tuple{ base + grid, idx + 1 } : std::tuple{ base, idx };
 }
 
-Beat RoundBeatToGrid(Beat beat, Beat grid)
+std::tuple<Beat, i64> RoundBeatToGridWithIdx(Beat beat, Beat grid)
 {
-	const Beat base = grid * Whole(beat.Ratio(grid));
-	if (abs(beat - base) * 2 < grid) return base;
-	return beat < base ? base - grid : base + grid;
+	const i64 idx = Whole(beat.Ratio(grid));
+	const Beat base = grid * idx;
+	if (abs(beat - base) * 2 < grid) return { base, idx };
+	return beat < base ? std::tuple{ base - grid, idx - 1 } : std::tuple{ base + grid, idx + 1 };
 }
 
 TimeSignature SignatureFromDuration(Beat beats, i32 sign)
@@ -407,6 +418,35 @@ TimeSignature SignatureFromDuration(Beat beats, i32 sign)
 	if (bars.IsOpenEnd() || bars.IsLarge() || bars.Denominator() > I32Max || Magnitude(bars.Numerator()) > I32Max)
 		return { 0, 0 };
 	return { sign * static_cast<i32>(bars.Numerator()), static_cast<i32>(bars.Denominator()) };
+}
+
+static Natural GetBarDivision(LargeBeat lb)
+{
+	lb.N = lb.N * 4;
+	lb.Simplify();
+	return lb.D;
+}
+
+static b8 IsWholeBarDivision(LargeBeat beat) { return GetBarDivision(beat).Digits == Natural(1).Digits; }
+b8 IsWholeBarDivision(Beat beat)
+{
+	return beat.IsLarge() ? IsWholeBarDivision(LargeBeat::Get(beat))
+		: GetBarDivision(beat.Numerator(), beat.Denominator()) == 1;
+}
+
+static b8 IsTupletBarDivision(LargeBeat beat, i64 n)
+{
+	auto div = GetBarDivision(beat);
+	if (div.Digits.size() == 1)
+		return div.Digits[0] % n == 0;
+	Natural remainder;
+	div.Divide(n, remainder);
+	return remainder.Empty();
+}
+b8 IsTupletBarDivision(Beat beat, i64 n)
+{
+	return beat.IsLarge() ? IsTupletBarDivision(LargeBeat::Get(beat), n)
+		: GetBarDivision(beat.Numerator(), beat.Denominator()) % n == 0;
 }
 
 const TempoMapAccelerationStructure::Segment& TempoMapAccelerationStructure::AtBeat(Beat beat) const

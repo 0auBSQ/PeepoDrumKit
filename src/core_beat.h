@@ -59,18 +59,39 @@ inline Beat operator*(i64 v, Beat beat) { return beat * v; }
 // Least common multiple of reduced slot denominators. On string size overflow, return zero and the exact count.
 size_t RequiredSlots(const std::vector<Beat>& positions, std::string& exact);
 
-Beat FloorBeatToGrid(Beat beat, Beat grid);
-Beat RoundBeatToGrid(Beat beat, Beat grid);
-Beat CeilBeatToGrid(Beat beat, Beat grid);
+std::tuple<Beat, i64> FloorBeatToGridWithIdx(Beat beat, Beat grid);
+std::tuple<Beat, i64> RoundBeatToGridWithIdx(Beat beat, Beat grid);
+std::tuple<Beat, i64> CeilBeatToGridWithIdx(Beat beat, Beat grid);
+
+inline Beat IdxGridToBeat(i64 idxGrid, Beat grid) { return idxGrid * grid; }
+inline Beat FloorBeatToGrid(Beat beat, Beat grid) { return std::get<Beat>(FloorBeatToGridWithIdx(beat, grid)); }
+inline Beat RoundBeatToGrid(Beat beat, Beat grid) { return std::get<Beat>(RoundBeatToGridWithIdx(beat, grid)); }
+inline Beat CeilBeatToGrid(Beat beat, Beat grid) { return std::get<Beat>(CeilBeatToGridWithIdx(beat, grid)); }
 
 // This is a UI limit, independent of the precision of imported or edited beats.
 constexpr i32 MaxGridBarDivision = 40320;
 constexpr b8 IsValidGridBarDivision(i32 division) { return division >= 1 && division <= MaxGridBarDivision; }
 inline Beat GetGridBeatSnap(i32 gridBarDivision) { return Beat::Fraction(4, std::clamp(gridBarDivision, 1, MaxGridBarDivision)); }
-constexpr b8 IsTupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 3 == 0); }
-constexpr b8 IsQuintupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 5 == 0); }
-constexpr b8 IsSeptupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 7 == 0); }
-constexpr b8 IsNonupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 9 == 0); }
+
+constexpr i64 GetBarDivision(i64 gridBarNumerator, i64 gridBarDenorminator)
+{
+	if (gridBarDenorminator < 0)
+		gridBarDenorminator = -gridBarDenorminator;
+	const auto gcd = std::gcd(gridBarNumerator, gridBarDenorminator);
+	return gcd ? gridBarDenorminator / gcd : gridBarDenorminator;
+}
+
+constexpr b8 IsWholeBarDivision(i64 gridBarDivision) { return (gridBarDivision == 1); }
+constexpr b8 IsWholeBarDivision(i64 gridBarNumerator, i64 gridBarDenorminator) { return GetBarDivision(gridBarNumerator, gridBarDenorminator) == 1; }
+b8 IsWholeBarDivision(Beat beat);
+
+template <i64 N>
+constexpr b8 IsTupletBarDivision(i64 gridBarDivision) { return (gridBarDivision % N == 0); }
+template <i64 N>
+constexpr b8 IsTupletBarDivision(i64 gridBarNumerator, i64 gridBarDenorminator) { return GetBarDivision(gridBarNumerator, gridBarDenorminator) % N == 0; }
+b8 IsTupletBarDivision(Beat beat, i64 n);
+template <i64 N>
+constexpr b8 IsTupletBarDivision(Beat beat) { return IsTupletBarDivision(beat, N); }
 
 struct Tempo
 {
@@ -175,6 +196,10 @@ constexpr b8 IsTimeSignatureSupported(TimeSignature v) { return v.Numerator != 0
 TimeSignature SignatureFromDuration(Beat beats, i32 sign = 1);
 constexpr TimeSignature MinAbsSafeTimeSignature = { 1, MaxGridBarDivision };
 constexpr TimeSignature SafetyCheckTimeSignature(TimeSignature v) { return (Sign(v) < 0) ? TimeSignature(ClampTop(v, -MinAbsSafeTimeSignature)) : TimeSignature(ClampBot(v, MinAbsSafeTimeSignature)); }
+
+constexpr b8 IsWholeBarDivision(TimeSignature gridBarSignature) { return gridBarSignature.GetSimplified().Denominator == 1; }
+template <i32 N>
+constexpr b8 IsTupletBarDivision(TimeSignature gridBarSignature) { return gridBarSignature.GetSimplified().Denominator % N == 0; }
 
 // NOTE: Defined within PeepoDrumKit for making the Get/SetBeat() and other access functions accessible
 namespace PeepoDrumKit {

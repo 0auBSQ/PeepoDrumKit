@@ -74,8 +74,11 @@ namespace PeepoDrumKit
 				{ "Timeline Horizontal Row Line", &TimelineHorizontalRowLineColor },
 				{ "Grid Bar Line", &TimelineGridBarLineColor },
 				{ "Grid Beat Line", &TimelineGridBeatLineColor },
-				{ "Grid Snap Line", &TimelineGridSnapLineColor },
-				{ "Grid Snap Line (Tuplet)", &TimelineGridSnapTupletLineColor },
+				{ "Grid Snap Line (2-Tuplet)", &TimelineGridSnapLineColor },
+				{ "Grid Snap Line (3-Tuplet)", &TimelineGridSnapTupletLineColor },
+				{ "Grid Snap Line (5-Tuplet)",& TimelineGridSnapQuintupletLineColor },
+				{ "Grid Snap Line (7-Tuplet)",& TimelineGridSnapSeptupletLineColor },
+				{ "Grid Snap Line (Higher Tuplet)",& TimelineGridSnapHigherTupletLineColor },
 				NamedColorU32Pointer {},
 				{ "Box-Selection Background", &TimelineBoxSelectionBackgroundColor },
 				{ "Box-Selection Border", &TimelineBoxSelectionBorderColor },
@@ -806,6 +809,17 @@ namespace PeepoDrumKit
 		Time CursorTime;
 		Beat CursorBeatOnPlaybackStart;
 	};
+
+	template <typename... Ts>
+	constexpr u32 GetGridColorHex(Ts&&... args)
+	{
+		return IsWholeBarDivision(args...) ? TimelineGridSnapLineColor
+			: IsTupletBarDivision<7>(args...) ? TimelineGridSnapSeptupletLineColor
+			: IsTupletBarDivision<5>(args...) ? TimelineGridSnapQuintupletLineColor
+			: IsTupletBarDivision<3>(args...) ? TimelineGridSnapTupletLineColor
+			: IsTupletBarDivision<2>(args...) ? TimelineGridSnapLineColor
+			: TimelineGridSnapHigherTupletLineColor;
+	}
 
 	template <typename T, TimelineRowType RowType>
 	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list)
@@ -3973,9 +3987,13 @@ namespace PeepoDrumKit
 
 			Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Medium));
 			const Time visibleTimeOverdraw = Camera.TimePerScreenPixel() * (Gui::CalcTextSize("00:00.000").x + Gui::GetFrameHeight());
+			const f32 gridBarLineAlpha = Gui::ColorConvertU32ToFloat4(TimelineGridBarLineColor).w;
+			const f32 gridBeatLineAlpha = Gui::ColorConvertU32ToFloat4(TimelineGridBeatLineColor).w;
 			ForEachTimelineVisibleGridLine(*this, context, visibleTimeOverdraw, [&](const ForEachGridLineData& gridIt)
 			{
-				const u32 lineColor = (gridIt.IsBar && !gridIt.IsEndOfChart) ? TimelineGridBarLineColor : TimelineGridBeatLineColor;
+				const u32 lineColorTint = GetGridColorHex(gridIt.Beat);
+				const f32 lineAlpha = (gridIt.IsBar && !gridIt.IsEndOfChart) ? gridBarLineAlpha : gridBeatLineAlpha;
+				const u32 lineColor = Gui::ColorU32WithNewAlpha(lineColorTint, lineAlpha);
 
 				const vec2 screenSpaceTL = LocalToScreenSpace(vec2(Camera.TimeToLocalSpaceX(gridIt.Time), 0.0f));
 				DrawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, Regions.Content.GetHeight()), lineColor);
@@ -4068,31 +4086,24 @@ namespace PeepoDrumKit
 
 				const auto minMaxVisibleTime = GetMinMaxVisibleTime();
 				const Beat gridBeatSnap = GetGridBeatSnap(CurrentGridBarDivision);
-				const Beat minVisibleBeat = FloorBeatToGrid(context.TimeToBeat(minMaxVisibleTime.Min), gridBeatSnap) - gridBeatSnap;
-				const Beat maxVisibleBeat = CeilBeatToGrid(context.TimeToBeat(minMaxVisibleTime.Max), gridBeatSnap) + gridBeatSnap;
 
-				const u32 gridColorHex = IsTupletBarDivision(CurrentGridBarDivision)
-					? TimelineGridSnapTupletLineColor
-					: IsQuintupletBarDivision(CurrentGridBarDivision)
-					? TimelineGridSnapQuintupletLineColor
-					: IsSeptupletBarDivision(CurrentGridBarDivision)
-					? TimelineGridSnapSeptupletLineColor
-					: TimelineGridSnapLineColor
-					;
-
-
-				const u32 gridSnapLineColor = Gui::ColorU32WithAlpha(
-					gridColorHex,
-					GridSnapLineAnimationCurrent);
+				auto [minVisibleBeat, minVisibleIdxGrid] = FloorBeatToGridWithIdx(context.TimeToBeat(minMaxVisibleTime.Min), gridBeatSnap);
+				minVisibleBeat -= gridBeatSnap;
+				--minVisibleIdxGrid;
 				const Beat first = Max(minVisibleBeat, Beat::Zero());
+				i64 idxGridIt = Max(minVisibleIdxGrid, 0LL);
+
+				const Beat maxVisibleBeat = CeilBeatToGrid(context.TimeToBeat(minMaxVisibleTime.Max), gridBeatSnap) + gridBeatSnap;
 				const CourseBeatRange range = context.GetUsedBeatRangeFast();
 				const Beat last = Min(maxVisibleBeat, range.End());
 				// Skip subpixel grid lines without changing the snapping step.
 				const i32 lineBudget = Max(1, static_cast<i32>(Regions.Content.GetWidth()) * 2);
 				const i64 stride = Max<i64>(1, i64((last - first) / gridBeatSnap) / lineBudget + 1);
-				for (Beat beatIt = first; beatIt <= last && range.Contains(beatIt); beatIt += gridBeatSnap * stride)
+				for (Beat beatIt = first; beatIt <= last && range.Contains(beatIt); beatIt += gridBeatSnap * stride, idxGridIt += stride)
 				{
 					const vec2 screenSpaceTL = LocalToScreenSpace(vec2(Camera.TimeToLocalSpaceX(context.BeatToTime(beatIt)), 0.0f));
+					const u32 gridColorHex = GetGridColorHex(idxGridIt, CurrentGridBarDivision);
+					const u32 gridSnapLineColor = Gui::ColorU32WithAlpha(gridColorHex, GridSnapLineAnimationCurrent);
 					DrawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, Regions.Content.GetHeight()), gridSnapLineColor);
 				}
 			}
