@@ -127,7 +127,7 @@ namespace PeepoDrumKit
 		case TimelineRowType::TimeSignature: return GenericList::SignatureChanges;
 		case TimelineRowType::Notes_Normal: return GenericList::Notes_Normal;
 		case TimelineRowType::Notes_Expert: return GenericList::Notes_Expert;
-		case TimelineRowType::Notes_Master: return GenericList::Notes_Expert;
+		case TimelineRowType::Notes_Master: return GenericList::Notes_Master;
 		case TimelineRowType::ScrollSpeed: return GenericList::ScrollChanges;
 		case TimelineRowType::BarLineVisibility: return GenericList::BarLineChanges;
 		case TimelineRowType::GoGoTime: return GenericList::GoGoRanges;
