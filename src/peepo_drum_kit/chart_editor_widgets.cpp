@@ -518,6 +518,7 @@ namespace PeepoDrumKit
 					Gui::PopFont();
 
 					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
+					Gui::TextUnformatted(u8"- Beat now uses integer fractions. Odd divisions like 1/11 and 1/13 keep their exact timing when you edit, save, and reopen a chart.");
 					Gui::TextUnformatted(u8"- The grid arrows now include odd divisions by default. Enable \"Skip Odd Grid Divisions\" in General Settings to jump from 1/16 to 1/24.");
 					Gui::TextUnformatted(u8"- The song jacket moved from Game Preview to Chart Properties. The preview below the file path updates when you press Enter or leave the field.");
 					Gui::TextUnformatted(u8"- Type a decimal difficulty below the 0–20 slider. The slider preserves the decimal part, and course tabs show the full level.");
