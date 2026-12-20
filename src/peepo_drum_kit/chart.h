@@ -311,7 +311,7 @@ namespace PeepoDrumKit
 	constexpr ScrollChange FallbackEvent<ScrollChange> = {Beat::Zero(), Complex(1.0f, 0.0f)};
 
 	enum class EScrollPosViewType { TJAP3, Jiro2, Disabled, Count };
-	constexpr cstr strScrollSpeedViewType[] = { u8"TJAP3 (i is up)", u8"Jiro2 (i is down)", u8"Disabled" };
+	constexpr cstr strScrollSpeedViewType[] = { u8"OpTk/TJAP3 (i is up)", u8"Jiro2 (i is down)", u8"Disabled" };
 	static const std::function<vec2(Complex)> scrollPosToViews[] = {
 		[](Complex cpx) { return vec2{cpx.GetRealPart(), cpx.GetImaginaryPart()}; },
 		[](Complex cpx) { return vec2{cpx.GetRealPart(), -cpx.GetImaginaryPart()}; },

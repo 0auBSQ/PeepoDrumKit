@@ -506,37 +506,9 @@ namespace PeepoDrumKit
 			{
 				Gui::PushStyleColor(ImGuiCol_Text, colors.RedDark);
 				Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Large));
-				Gui::TextUnformatted("Update Logs and Roadmaps:");
+				Gui::TextUnformatted("Release History");
 				Gui::PopFont();
 				Gui::PopStyleColor();
-
-				// v1.4
-				{
-					Gui::PushStyleColor(ImGuiCol_Text, colors.RedBright);
-					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Medium));
-					Gui::TextUnformatted("v1.4 (Planned Release)");
-					Gui::PopFont();
-
-					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
-					Gui::TextUnformatted(u8"- (Planned release to include the SDL-3 support by Steve-xmh)");
-					Gui::TextUnformatted("");
-					Gui::PopFont();
-					Gui::PopStyleColor();
-				}
-
-				// v1.3
-				{
-					Gui::PushStyleColor(ImGuiCol_Text, colors.RedBright);
-					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Medium));
-					Gui::TextUnformatted("v1.3 (Planned Release)");
-					Gui::PopFont();
-
-					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
-					Gui::TextUnformatted(u8"- (Planned release to include branched chart, play test, and other feature additions by BLAZE (Blazinbeats440)");
-					Gui::TextUnformatted("");
-					Gui::PopFont();
-					Gui::PopStyleColor();
-				}
 
 				// v1.2.1
 				{
@@ -546,6 +518,9 @@ namespace PeepoDrumKit
 					Gui::PopFont();
 
 					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
+					Gui::TextUnformatted(u8"- The grid arrows now include odd divisions by default. Enable \"Skip Odd Grid Divisions\" in General Settings to jump from 1/16 to 1/24.");
+					Gui::TextUnformatted(u8"- The song jacket moved from Game Preview to Chart Properties. The preview below the file path updates when you press Enter or leave the field.");
+					Gui::TextUnformatted(u8"- Type a decimal difficulty below the 0–20 slider. The slider preserves the decimal part, and course tabs show the full level.");
 					Gui::TextUnformatted(u8"- Support #SUDDEN (simulating TJAP3 behavior), with support for stretching rolls");
 					Gui::TextUnformatted(u8"- Refine handed notes and go-go animations");
 					Gui::TextUnformatted(u8"- Many complex values are now displayed in 2 lines");
@@ -556,8 +531,7 @@ namespace PeepoDrumKit
 					Gui::TextUnformatted(u8"- Fix balloon-type note hits could have non-constant speed or hit at wrong time");
 					Gui::TextUnformatted(u8"- Allow showing SENote for KaDon, Adlib, Bomb, & Fuse if the image is given (not pre-bundled for now)");
 					Gui::TextUnformatted(u8"- Allow vertical timeline scrolling by Ctrl-scroll, normal scrolling on the left panel, by box-selecting out of window, or using the scroll bar");
-					Gui::TextUnformatted(u8"- Allow customizing 3 sets of beat divisions");
-					Gui::TextUnformatted(u8"  (Defaults: Rough set (Shift) is most 2's divisions, default set is original Peepo, precise set (Ctrl) is v1.1 (all adding 1/1 and 1/2))");
+					Gui::TextUnformatted(u8"- Customize three grid presets. Hold Shift for coarse steps or Alt for the full set of divisions.");
 					Gui::TextUnformatted(u8"- Simplify course tab name for same difficulty, player-count, & side");
 					Gui::TextUnformatted(u8"- Allow \"Set from range selection\" for many duration properties in Chart Events & Chart Inspector");
 					Gui::TextUnformatted(u8"- Fix \"Set from range selection\" snapped inserted go-go time to current beat division");
@@ -573,7 +547,7 @@ namespace PeepoDrumKit
 					Gui::TextUnformatted(u8"- Allow resizing box-selected 0-length events by dragging the side near to their end");
 					Gui::TextUnformatted(u8"- Allow editing or interpolating vertical scroll speed in BPM by selecting the unit directly");
 					Gui::TextUnformatted(u8"- The displayed current JPosScroll position is now kept within the game preview window");
-					Gui::TextUnformatted(u8"- Add view options of scroll speed (and direction) and 4-beat distance");
+					Gui::TextUnformatted(u8"- Choose the OpTk/TJAP3 or Jiro2 convention for vertical scroll direction and adjust the four-beat scroll distance.");
 					Gui::TextUnformatted(u8"- Allow adjusting BPM by Ctrl-left-drag the top part of bar lines to adjust BPM (adapted from Steve-xmh)");
 					Gui::TextUnformatted(u8"- Fix extra bar lines were inserted when loading and saving the charts");
 					Gui::TextUnformatted(u8"- Edit range now automatically extends to the last note");
@@ -584,8 +558,6 @@ namespace PeepoDrumKit
 					Gui::TextUnformatted(u8"- Add shorter aliases (without _16bit_44100 or also without taiko_) to sound effects audio files");
 					Gui::TextUnformatted(u8"- Allow use any of .ogg, .wav, .flag, & .mp3 for sound effects audio files");
 					Gui::TextUnformatted(u8"- Fix timeline cursor could jump to different time when switching course or loading different song");
-					Gui::TextUnformatted(u8"- Preview the song jacket below its path in Chart Properties");
-					Gui::TextUnformatted(u8"- Include odd grid divisions by default, with an option to skip them in General Settings");
 					Gui::TextUnformatted(u8"- Properly update resources' (song audio or jacket) path to be relative to chart file when saving (as) new chart");
 					Gui::TextUnformatted(u8"- Migrate to ThorVG 1.0.4 and fix ABGR image loading problems");
 					Gui::TextUnformatted(u8"- Fix blurry balloon pop count text");
@@ -595,7 +567,6 @@ namespace PeepoDrumKit
 					Gui::TextUnformatted(u8"- Increase balloon pop count's range to 32-bit integer and fix lags for playing roll-type notes' hitsound");
 					Gui::TextUnformatted(u8"- Fix unnecessary scrolling when scroll-seeking the chart while the chart fits in screen on Chart Timeline");
 					Gui::TextUnformatted(u8"- Fix wrong horizontal scroll bar position and length when scrolled outside of scrollable range in Chart Timeline");
-					Gui::TextUnformatted(u8"- Set difficulty with a 0–20 slider or enter a decimal level directly. Course tabs show the exact level.");
 					Gui::TextUnformatted(u8"- Make previously uneditable metadata editable as other metadata");
 					Gui::TextUnformatted(u8"- Add options to quantize chart items to grid in Transform -> Scale/Quantize Items/Range");
 					Gui::TextUnformatted(u8"- Box selecting (mouse right-drag) no longer clears range selection (Tab) (press Tab twice to clear range selection)");
