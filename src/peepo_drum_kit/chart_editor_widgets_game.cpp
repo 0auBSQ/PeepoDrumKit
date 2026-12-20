@@ -464,19 +464,17 @@ namespace PeepoDrumKit
 			const Beat beatTail = (note.BeatDuration > Beat::Zero()) ? (beat + note.BeatDuration) : beat;
 			const Time tail = (note.BeatDuration > Beat::Zero()) ? (course.TempoMap.BeatToTime(beatTail) + note.TimeOffset) : head;
 			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beat));
-			const Complex hiSpeedTail = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beatTail));
+			// const Complex hiSpeedTail = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beatTail));
 			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beat));
-			const Complex scrollSpeedTail = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beatTail));
+			// const Complex scrollSpeedTail = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beatTail));
 			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beat));
 			const auto scrollTypeTail = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beatTail));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
-			const Complex hiSpeedAdaptedTail = (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
+			// const Complex hiSpeedAdaptedTail = (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeedTail;
 			const Tempo tempo = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beat));
 
-			// OpenTaiko uses the head BPM for NMSCROLL. Keep the stretching version for TJACOMPAT (TaikoJiro).
+			// OpenTaiko uses the head's motion and #SUDDEN timing. Keep tail lookups for TJACOMPAT / ROLLSTRETCH.
 			// const Tempo tempoTail = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
-			const Tempo tempoTail = (scrollType == ScrollMethod::NMSCROLL && scrollTypeTail == ScrollMethod::NMSCROLL)
-				? tempo : TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
 			perNoteFunc(ForEachNoteLaneData {
 				{
 					beat, head, tempo,
@@ -485,9 +483,9 @@ namespace PeepoDrumKit
 				},
 				&note,
 				{
-					beatTail, tail, tempoTail,
-					hiSpeedTail, scrollSpeedTail, scrollPosToView(hiSpeedAdaptedTail * scrollSpeedTail), scrollTypeTail,
-					SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beatTail)),
+					beatTail, tail, tempo,
+					hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollTypeTail,
+					SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beat)),
 				},
 			});
 		}
@@ -926,7 +924,7 @@ namespace PeepoDrumKit
 			ForEachNoteOnNoteLane(*course, branch, scrollPosToView, [&](const ForEachNoteLaneData& it)
 			{
 				vec2 laneHeadOrig = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
-				vec2 laneTailOrig = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Tail.Time, it.Tail.Beat, it.Tail.Tempo, it.Tail.ScrollSpeed, it.Tail.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
+				vec2 laneTailOrig = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
 
 				const Time timeSinceHeadHit = TimeSinceNoteHit(it.Time, cursorTimeOrAnimated);
 				const Time timeSinceTailHit = TimeSinceNoteHit(it.Tail.Time, cursorTimeOrAnimated);
@@ -939,7 +937,7 @@ namespace PeepoDrumKit
 				Time suddenMoveOffsetHead = Time::FromMS(std::trunc(it.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveOffsetTail = Time::FromMS(std::trunc(it.Tail.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveTimeHead = it.Time - suddenMoveOffsetHead;
-				Time suddenMoveTimeTail = it.Tail.Time - suddenMoveOffsetTail;
+				Time suddenMoveTimeTail = it.Time - suddenMoveOffsetTail;
 				b8 isPreMoveHead = !(cursorTimeOrAnimated >= suddenMoveTimeHead);
 				b8 isPreMoveTail = !(cursorTimeOrAnimated >= suddenMoveTimeTail);
 				if (isPreMoveHead) {
@@ -951,7 +949,7 @@ namespace PeepoDrumKit
 					positionHBScrollBeatEnd = course->TempoMap.BeatAndTimeToHBScrollBeatTick(course->TempoMap.TimeToBeat(positionTimeEnd, true), positionTimeEnd);
 				}
 				vec2 laneHeadMove = Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTime, positionHBScrollBeat, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
-				vec2 laneTailMove = Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTimeEnd, positionHBScrollBeatEnd, it.Tail.Time, it.Tail.Beat, it.Tail.Tempo, it.Tail.ScrollSpeed, it.Tail.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
+				vec2 laneTailMove = Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTimeEnd, positionHBScrollBeatEnd, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
 
 				// TJAP3 behavior
 				laneHeadMove.y = laneHeadOrig.y;
@@ -959,7 +957,7 @@ namespace PeepoDrumKit
 
 				// sudden show
 				const Time suddenShowTimeHead = it.Time - it.Sudden.AppearanceOffset;
-				const Time suddenShowTimeTail = it.Tail.Time - it.Tail.Sudden.AppearanceOffset;
+				const Time suddenShowTimeTail = it.Time - it.Tail.Sudden.AppearanceOffset;
 				b8 isVisibleHead = (cursorTimeOrAnimated >= suddenShowTimeHead);
 				b8 isVisibleTail = (cursorTimeOrAnimated >= suddenShowTimeTail);
 				b8 isVisibleBody = true;
