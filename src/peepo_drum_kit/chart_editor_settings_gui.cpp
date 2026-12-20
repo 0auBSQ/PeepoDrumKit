@@ -717,6 +717,11 @@ namespace PeepoDrumKit
 							SettingsGui::WidgetType::B8_ChartSongSpaceComboBox),
 
 						SettingsGui::SettingsEntry(
+							settings.General.TimelineSkipOddGridDivisions,
+							"Timeline: Skip Odd Grid Divisions",
+							"Step directly from 1/16 to 1/24 with the grid shortcuts or side mouse buttons. Hold Alt for all divisions or Shift for coarse steps."),
+
+						SettingsGui::SettingsEntry(
 							settings.General.TimelineScrollInvertMouseWheel,
 							"Timeline: Invert Scroll Wheel Direction",
 							"Invert the mouse wheel scroll direcion so that scrolling downwards results in moving forward through the timeline."),

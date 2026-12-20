@@ -210,12 +210,7 @@ namespace PeepoDrumKit
 	struct DifficultyLevel
 	{
 		constexpr static u8 Min = 0;
-		constexpr static u8 Max = 15;
-	};
-
-	struct DifficultyLevelDecimal
-	{
-		constexpr static i8 PlusThreshold = 5;
+		constexpr static u8 Max = 20;
 	};
 
 	enum class TowerLives : i32
@@ -501,6 +496,7 @@ namespace PeepoDrumKit
 		void RecalculateComboCounts(BranchType branch); // implemented in chart_editor_widgets_game.cpp
 
 		enum struct OmitLevel : u8 { None, Diff, PlayerCount, PlayerSide };
+		std::string LevelText() const;
 		std::string ToString(OmitLevel omitLevel = OmitLevel::None) const;
 
 		b8 IsExtendedLevel() const { return PeepoDrumKit::IsExtendedLevel(Type, Level); }

@@ -209,12 +209,16 @@ namespace PeepoDrumKit
 		RasterizedBitmap Rasterize(f32 scale = 1);
 	};
 
-	static inline void Rasterize(SvgRasterizer& rasterizer, CustomDraw::GPUTexture& tecture, f32 scale = 1)
+	static inline void UploadBitmap(const RasterizedBitmap& bitmap, CustomDraw::GPUTexture& texture)
 	{
-		auto bitmap = rasterizer.Rasterize(scale);
-		tecture.Unload();
-		if (bitmap.Resolution.x > 0 && bitmap.Resolution.y > 0)
-			tecture.Load(CustomDraw::GPUTextureDesc{ CustomDraw::GPUPixelFormat::BGRA, CustomDraw::GPUAccessType::Static, bitmap.Resolution, bitmap.BGRA.get() });
+		texture.Unload();
+		if (bitmap.BGRA && bitmap.Resolution.x > 0 && bitmap.Resolution.y > 0)
+			texture.Load(CustomDraw::GPUTextureDesc{ CustomDraw::GPUPixelFormat::BGRA, CustomDraw::GPUAccessType::Static, bitmap.Resolution, bitmap.BGRA.get() });
+	}
+
+	static inline void Rasterize(SvgRasterizer& rasterizer, CustomDraw::GPUTexture& texture, f32 scale = 1)
+	{
+		UploadBitmap(rasterizer.Rasterize(scale), texture);
 	}
 
 	struct ChartGraphicsResources : NonCopyable

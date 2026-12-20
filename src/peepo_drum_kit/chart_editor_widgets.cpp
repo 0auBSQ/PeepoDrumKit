@@ -107,120 +107,64 @@ namespace PeepoDrumKit
 		return anyValueChanged;
 	}
 
-	static b8 GuiDifficultyLevelStarSliderWidget(cstr label, DifficultyType type, decltype(ChartCourse::Level)* inOutLevel, decltype(ChartCourse::LevelDecimalPlaces)* inOutPlaces, b8& inOutFitOnScreenLastFrame, std::array<b8, 2>& inOutHoveredLastFrame)
+	static b8 GuiDifficultyLevelWidget(ChartCourse& course, b8& starsFitLastFrame, b8& hoveredLastFrame)
 	{
-		auto getStarColor = [](DifficultyType type, f64 level, unsigned int def) -> unsigned int {
-			return IsExtendedLevel(type, level) ? IM_COL32(255, 122, 122, 255) : def;
+		const auto starColor = [&](i32 level)
+		{
+			return IsExtendedLevel(course.Type, level) ? IM_COL32(255, 122, 122, 255) : Gui::GetColorU32(ImGuiCol_Text);
 		};
 
-		auto _defaultColor = Gui::GetColorU32(ImGuiCol_Text);
+		std::string text = course.LevelText();
+		i32 whole = 0;
+		ASCII::TryParse(std::string_view(text).substr(0, text.find('.')), whole);
+		whole = Clamp(whole, i32(DifficultyLevel::Min), i32(DifficultyLevel::Max));
 
-		constexpr i32 components = 2;
-		constexpr std::string_view divisionText = "/";
-		const f32 divisionLabelWidth = Gui::CalcTextSize(Gui::StringViewStart(divisionText), Gui::StringViewEnd(divisionText)).x;
-		const f32 componentsWidth = getInsertButtonWidth(0) - divisionLabelWidth;
-		const f32 placesWeight = 0.2;
-		f32 perComponentInputFloatWidth[components] = { Floor((1 - placesWeight) * componentsWidth) };
-		perComponentInputFloatWidth[1] = componentsWidth - perComponentInputFloatWidth[0];
+		Gui::PushID(&course);
+		Gui::SetNextItemWidth(-1.0f);
+		Gui::PushStyleColor(ImGuiCol_Text, starsFitLastFrame ? 0u : starColor(whole));
+		Gui::PushStyleColor(ImGuiCol_SliderGrab, Gui::GetStyleColorVec4(hoveredLastFrame ? ImGuiCol_ButtonHovered : ImGuiCol_Button));
+		Gui::PushStyleColor(ImGuiCol_SliderGrabActive, Gui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+		Gui::PushStyleColor(ImGuiCol_FrameBgHovered, Gui::GetStyleColorVec4(ImGuiCol_FrameBg));
+		Gui::PushStyleColor(ImGuiCol_FrameBgActive, Gui::GetStyleColorVec4(ImGuiCol_FrameBg));
+		const b8 sliderChanged = Gui::SliderInt("##DifficultyLevel", &whole, DifficultyLevel::Min, DifficultyLevel::Max, u8"★ %d", ImGuiSliderFlags_AlwaysClamp);
+		Gui::PopStyleColor(5);
 
-		b8 anyValueChanged = false;
-		for (i32 c = 0; c < components; c++)
+		const Rect sliderRect = Gui::GetItemRect();
+		const f32 starWidth = sliderRect.GetWidth() / DifficultyLevel::Max;
+		if (starsFitLastFrame)
 		{
-			Gui::PushID(std::array<void*, components>{inOutLevel, inOutPlaces}[c]);
-
-			const b8 isLastComponent = ((c + 1) == components);
-			Gui::SetNextItemWidth(perComponentInputFloatWidth[c]);
-
-			Gui::PushStyleColor(ImGuiCol_SliderGrab, Gui::GetStyleColorVec4(inOutHoveredLastFrame[c] ? ImGuiCol_ButtonHovered : ImGuiCol_Button));
-			Gui::PushStyleColor(ImGuiCol_SliderGrabActive, Gui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-			Gui::PushStyleColor(ImGuiCol_FrameBgHovered, Gui::GetStyleColorVec4(ImGuiCol_FrameBg));
-			Gui::PushStyleColor(ImGuiCol_FrameBgActive, Gui::GetStyleColorVec4(ImGuiCol_FrameBg));
-
-			if (c == 0) {
-				// NOTE: Make text transparent instead of using an empty slider format string 
-				//		 so that the slider can still convert the input to a string on the same frame it is turned into an InputText (due to the frame delayed starsFitOnScreen)
-				auto roundLevel = [&](auto v)
-				{
-					auto floored = Floor(v, std::pow(10, -*inOutPlaces - 1));
-					return std::min(floored, Round(floored, std::pow(10, -*inOutPlaces)));
-				};
-				if (inOutFitOnScreenLastFrame) Gui::PushStyleColor(ImGuiCol_Text, 0x00000000);
-				else Gui::PushStyleColor(ImGuiCol_Text, getStarColor(type, *inOutLevel, _defaultColor));
-				if (f64 v = roundLevel(*inOutLevel), min = DifficultyLevel::Min, max = DifficultyLevel::Max + 1 - std::pow(10, -*inOutPlaces);
-					Gui::SliderScalar(label, ImGuiDataType_Double, &v, &min, &max, (u8"★ %." + ASCII::ToString(*inOutPlaces) + "lf").c_str())
-					) {
-					*inOutLevel = roundLevel(v);
-					anyValueChanged = true;
-				}
-				Gui::PopStyleColor();
-
-				// NOTE: Manually tuned for a 16px font size
-				struct StarParam { f32 OuterRadius, InnerRadius, Thickness; };
-				constexpr StarParam fontSizedStarParamOutline = { 8.0f, 4.0f, 1.0f };
-				constexpr StarParam fontSizedStarParamFilled = { 10.0f, 4.0f, 0.0f };
-				const f32 starScale = Gui::GetFontSize() / 16.0f;
-
-				const f32 sliderGrabWidth = Gui::GetStyle().GrabMinSize;
-				const f32 minDistance = starScale * 1.25f * fontSizedStarParamOutline.OuterRadius;
-				const f32 starSize = Gui::GetFrameHeight();
-				Rect availableRect = Gui::GetItemRect();
-				availableRect = Rect::FromCenterSize(availableRect.GetCenter(), availableRect.GetSize() - vec2{ sliderGrabWidth + starSize, 0 });
-				const f32 starDistance = availableRect.GetWidth() / (static_cast<f32>(DifficultyLevel::Max) - 1);
-
-				const b8 starsFitOnScreen = (starDistance >= minDistance) && !Gui::IsItemBeingEditedAsText() && (*inOutLevel >= DifficultyLevel::Min) && (*inOutLevel < DifficultyLevel::Max + 1);
-
-				// NOTE: Use the last frame result here too to match the slider text as it has already been drawn
-				if (inOutFitOnScreenLastFrame)
-				{
-					auto* drawList = Gui::GetWindowDrawList();
-					drawList->ChannelsSplit(2);
-					f64 levelRound = Round(*inOutLevel, std::pow(10, -*inOutPlaces));
-					f64 levelWhole, levelFrac = std::modf(levelRound, &levelWhole);
-					// TODO: Consider drawing star background manually instead of using the slider grab hand (?)
-					Rect prevStarRect = { {0, 0}, {0, 0} };
-					for (i32 i = 0; i < static_cast<i32>(DifficultyLevel::Max); i++)
-					{
-						const Rect starRect = Rect::FromCenterSize({ availableRect.TL.x + i * starDistance, availableRect.GetCenter().y }, vec2(starSize));
-						const auto star = (i >= static_cast<i32>(levelWhole)) ? fontSizedStarParamOutline : fontSizedStarParamFilled;
-						Gui::DrawStar(drawList, starRect.GetCenter(), starScale * star.OuterRadius, starScale * star.InnerRadius, getStarColor(type, i + 1, _defaultColor), star.Thickness);
-						if ((i == std::min(static_cast<i32>(levelWhole), DifficultyLevel::Max - 1))) {
-							drawList->ChannelsSetCurrent(1);
-							std::string strStarFrac = ASCII::ToString(levelFrac, false, 0, *inOutPlaces);
-							if (!strStarFrac.empty() && 10 * levelFrac >= DifficultyLevelDecimal::PlusThreshold)
-								strStarFrac += " (+)";
-							const std::string_view strStar = ASCII::TrimPrefix(strStarFrac, "0");
-							const Rect textRect = { { std::max(starRect.TL.x, prevStarRect.BR.x), starRect.TL.y }, { std::max(starRect.BR.x, prevStarRect.BR.x), starRect.BR.y } };
-							Gui::DrawStarDecimals(drawList, textRect, starScale * star.OuterRadius, starScale * star.InnerRadius, getStarColor(type, i, _defaultColor), star.Thickness, strStar);
-							drawList->ChannelsSetCurrent(0);
-						}
-						prevStarRect = starRect;
-					}
-					drawList->ChannelsMerge();
-				}
-
-				inOutFitOnScreenLastFrame = starsFitOnScreen;
-			}
-			else if (c == 1) {
-				if (i32 v = *inOutPlaces; Gui::SliderInt(label, &v, 0, std::numeric_limits<decltype(ChartCourse::Level)>::max_digits10, "%d", ImGuiSliderFlags_AlwaysClamp)) {
-					*inOutPlaces = static_cast<u8>(v);
-					anyValueChanged = true;
-				}
-			}
-
-			inOutHoveredLastFrame[c] = Gui::IsItemHovered() || Gui::IsItemActive();
-
-			Gui::PopStyleColor(4);
-
-			if (!isLastComponent)
+			const f32 radius = Min(starWidth, sliderRect.GetHeight()) * 0.44f;
+			for (i32 i = 0; i < DifficultyLevel::Max; i++)
 			{
-				Gui::SameLine(0.0f, 0.0f);
-				Gui::TextUnformatted(divisionText);
-				Gui::SameLine(0.0f, 0.0f);
+				const vec2 center = { sliderRect.TL.x + (i + 0.5f) * starWidth, sliderRect.GetCenter().y };
+				Gui::DrawStar(Gui::GetWindowDrawList(), center, radius, radius * 0.5f, starColor(i + 1), i < whole ? 0.0f : 1.0f);
 			}
-
-			Gui::PopID();
 		}
-		return anyValueChanged;
+		starsFitLastFrame = starWidth >= Gui::GetFontSize() && !Gui::IsItemBeingEditedAsText();
+		hoveredLastFrame = Gui::IsItemHovered() || Gui::IsItemActive();
+
+		Gui::SetNextItemWidth(-1.0f);
+		const b8 textChanged = Gui::InputText("##DifficultyLevelValue", &text, ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_AutoSelectAll);
+		Gui::PopID();
+
+		// InputText can write its previous value on blur. Apply the slider last, keeping all fractional digits.
+		if (sliderChanged)
+			text.replace(0, text.find('.'), ASCII::ToString(whole));
+		else if (!textChanged)
+			return false;
+
+		f64 level;
+		if (text.find_first_not_of("0123456789.") != std::string::npos || !ASCII::TryParse(text, level) || level >= DifficultyLevel::Max + 1)
+			return false;
+
+		const auto point = text.find('.');
+		const size_t places = point == std::string::npos ? 0 : text.size() - point - 1;
+		if (places > std::numeric_limits<f64>::max_digits10 || (course.Level == level && course.LevelDecimalPlaces == places))
+			return false;
+
+		course.Level = level;
+		course.LevelDecimalPlaces = static_cast<u8>(places);
+		return true;
 	}
 
 	template <typename T, typename MultiEditDataUnionT, expect_type_t<MultiEditDataUnionT, union MultiEditDataUnion> = true>
@@ -640,7 +584,8 @@ namespace PeepoDrumKit
 					Gui::TextUnformatted(u8"- Add shorter aliases (without _16bit_44100 or also without taiko_) to sound effects audio files");
 					Gui::TextUnformatted(u8"- Allow use any of .ogg, .wav, .flag, & .mp3 for sound effects audio files");
 					Gui::TextUnformatted(u8"- Fix timeline cursor could jump to different time when switching course or loading different song");
-					Gui::TextUnformatted(u8"- Display song jacket as background in Game Preview");
+					Gui::TextUnformatted(u8"- Preview the song jacket below its path in Chart Properties");
+					Gui::TextUnformatted(u8"- Include odd grid divisions by default, with an option to skip them in General Settings");
 					Gui::TextUnformatted(u8"- Properly update resources' (song audio or jacket) path to be relative to chart file when saving (as) new chart");
 					Gui::TextUnformatted(u8"- Migrate to ThorVG 1.0.4 and fix ABGR image loading problems");
 					Gui::TextUnformatted(u8"- Fix blurry balloon pop count text");
@@ -650,7 +595,7 @@ namespace PeepoDrumKit
 					Gui::TextUnformatted(u8"- Increase balloon pop count's range to 32-bit integer and fix lags for playing roll-type notes' hitsound");
 					Gui::TextUnformatted(u8"- Fix unnecessary scrolling when scroll-seeking the chart while the chart fits in screen on Chart Timeline");
 					Gui::TextUnformatted(u8"- Fix wrong horizontal scroll bar position and length when scrolled outside of scrollable range in Chart Timeline");
-					Gui::TextUnformatted(u8"- Support editing difficulty decimal places with adjustable number of digits (use Ctrl-click instead of sliding to put the precise value)");
+					Gui::TextUnformatted(u8"- Set difficulty with a 0–20 slider or enter a decimal level directly. Course tabs show the exact level.");
 					Gui::TextUnformatted(u8"- Make previously uneditable metadata editable as other metadata");
 					Gui::TextUnformatted(u8"- Add options to quantize chart items to grid in Transform -> Scale/Quantize Items/Range");
 					Gui::TextUnformatted(u8"- Box selecting (mouse right-drag) no longer clears range selection (Tab) (press Tab twice to clear range selection)");
@@ -2423,27 +2368,36 @@ namespace PeepoDrumKit
 					}
 				});
 				Gui::Property::PropertyTextValueFunc(UI_Str("CHART_PROP_JACKET_FILE_NAME"), [&]
+				{
+					// Keep the edit buffer intact while typing so Escape can restore the original path.
+					if (Gui::GetActiveID() != Gui::GetID("##JacketFileName"))
+						JacketFileNameInputBuffer = chart.SongJacket;
+					const auto result = Gui::PathInputTextWithHintAndBrowserDialogButton("##JacketFileName", "...##JacketFileName",
+						"jacket.png", &JacketFileNameInputBuffer, ImGuiInputTextFlags_EnterReturnsTrue);
+
+					if (result.BrowseButtonClicked)
 					{
-						
-						const b8 jacketIsLoading = in.IsJacketAsyncLoading;
-						cstr loadingText = JacketLoadingTextAnimation.UpdateFrameAndGetText(jacketIsLoading, Gui::DeltaTime());
-						JacketFileNameInputBuffer = jacketIsLoading ? "" : chart.SongJacket;
+						out.BrowseOpenJacket = true;
+					}
+					else if ((result.InputTextEdited || result.InputTextDeactivatedAfterEdit) && JacketFileNameInputBuffer != chart.SongJacket)
+					{
+						out.LoadNewJacket = true;
+						out.NewJacketFilePath = JacketFileNameInputBuffer;
+					}
 
-						Gui::BeginDisabled(jacketIsLoading);
-						const auto result = Gui::PathInputTextWithHintAndBrowserDialogButton("##JacketFileName", "...##JacketFileName",
-							jacketIsLoading ? loadingText : "jacket.png", &JacketFileNameInputBuffer, jacketIsLoading ? ImGuiInputTextFlags_ReadOnly : ImGuiInputTextFlags_EnterReturnsTrue);
-						Gui::EndDisabled();
-
-						if (result.InputTextEdited)
-						{
-							out.LoadNewJacket = true;
-							out.NewJacketFilePath = JacketFileNameInputBuffer;
-						}
-						else if (result.BrowseButtonClicked)
-						{
-							out.BrowseOpenJacket = true;
-						}
-					});
+					cstr loadingText = JacketLoadingTextAnimation.UpdateFrameAndGetText(in.IsJacketAsyncLoading, Gui::DeltaTime());
+					if (in.IsJacketAsyncLoading)
+						Gui::TextDisabled("%s", loadingText);
+					else if (context.JacketTexture.IsValid())
+					{
+						const vec2 size = context.JacketTexture.GetSizeF32();
+						const f32 maxSide = Min(Gui::GetContentRegionAvail().x, Gui::GetFontSize() * 8.0f);
+						Gui::AnimateExponential(&context.SongJacketFadeAnimationCurrent, 1.0f, *Settings.Animation.TimelineJacketFadeSpeed);
+						if (maxSide > 0.0f && size.x > 0.0f && size.y > 0.0f)
+							Gui::ImageWithBg(context.JacketTexture.GetTexID(), size * (maxSide / Max(size.x, size.y)),
+								{ 0, 0 }, { 1, 1 }, {}, { 1, 1, 1, context.SongJacketFadeAnimationCurrent });
+					}
+				});
 				Gui::Property::PropertyTextValueFunc(UI_Str("CHART_PROP_SONG_VOLUME"), [&]
 				{
 					Gui::SetNextItemWidth(-1.0f);
@@ -2496,10 +2450,9 @@ namespace PeepoDrumKit
 					if (Gui::ComboEnum("##DifficultyType", &course.Type, difficultyTypeNames))
 						context.Undo.NotifyChangesWereMade();
 				});
-				Gui::Property::PropertyTextValueFunc(UI_Str("COURSE_PROP_DIFFICULTY_LEVEL_PRECISION"), [&]
+				Gui::Property::PropertyTextValueFunc(UI_Str("COURSE_PROP_DIFFICULTY_LEVEL"), [&]
 				{
-					Gui::SetNextItemWidth(-1.0f);
-					if (GuiDifficultyLevelStarSliderWidget("##DifficultyLevel", course.Type, &course.Level, &course.LevelDecimalPlaces, DifficultySliderStarsFitOnScreenLastFrame, DifficultySliderStarsWasHoveredLastFrame))
+					if (GuiDifficultyLevelWidget(course, DifficultySliderStarsFitOnScreenLastFrame, DifficultySliderStarsWasHoveredLastFrame))
 						context.Undo.NotifyChangesWereMade();
 				});
 				Gui::Property::PropertyTextValueFunc(UI_Str("COURSE_PROP_PLAYER_SIDE_COUNT"), [&]

@@ -451,6 +451,7 @@ namespace PeepoDrumKit
 			X(General.PlaybackSpeedStepPercent, "playback_speed_step_percent");
 			X(General.PlaybackSpeedStepRoughPercent, "playback_speed_step_rough_percent");
 			X(General.PlaybackSpeedStepPrecisePercent, "playback_speed_step_precise_percent");
+			X(General.TimelineSkipOddGridDivisions, "timeline_skip_odd_grid_divisions");
 			X(General.GridBarDivisions, "grid_bar_divisions");
 			X(General.GridBarDivisionsRough, "grid_bar_divisions_rough");
 			X(General.GridBarDivisionsPrecise, "grid_bar_divisions_precise");

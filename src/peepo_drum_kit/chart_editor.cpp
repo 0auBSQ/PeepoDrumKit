@@ -87,6 +87,7 @@ namespace PeepoDrumKit
 
 	ChartEditor::~ChartEditor()
 	{
+		context.JacketTexture.Unload();
 		context.SfxVoicePool.UnloadAllSourcesAndVoices();
 	}
 
@@ -1393,8 +1394,7 @@ namespace PeepoDrumKit
 	{
 		if (loadSongFuture.valid()) loadSongFuture.get();
 		if (!context.SongSourceFilePath.empty()) StartAsyncLoadingSongAudioFile("");
-		if (loadJacketFuture.valid()) loadJacketFuture.get();
-		if (!context.SongJacketFilePath.empty()) StartAsyncLoadingSongJacketFile("");
+		StartAsyncLoadingSongJacketFile("");
 		if (importChartFuture.valid()) importChartFuture.get();
 		InternalUpdateAsyncLoading();
 
@@ -1558,28 +1558,30 @@ namespace PeepoDrumKit
 		if (loadJacketFuture.valid())
 			loadJacketFuture.get();
 
-		context.SongJacketFadeAnimationTarget = 0.0f;
-		loadJacketStopwatch.Restart();
-		loadJacketFuture = std::async(std::launch::async, [tempPathCopy = std::string(absoluteJacketFilePath)]() ->AsyncLoadJacketResult
+		context.SongJacketFadeAnimationCurrent = 0.0f;
+		if (absoluteJacketFilePath.empty())
 		{
-			AsyncLoadJacketResult result{};
-			result.JacketFilePath = std::move(tempPathCopy);
+			context.JacketTexture.Unload();
+			return;
+		}
 
-			auto [fileContent, fileSize] = File::ReadAllBytes(result.JacketFilePath);
+		// Decode off-thread, then update the shared GPU texture slots on the UI thread.
+		loadJacketFuture = std::async(std::launch::async, [path = std::string(absoluteJacketFilePath)]() -> RasterizedBitmap
+		{
+			auto [fileContent, fileSize] = File::ReadAllBytes(path);
 			if (fileContent == nullptr || fileSize == 0)
 			{
-				printf("Failed to read file '%.*s'\n", FmtStrViewArgs(result.JacketFilePath));
-				return result;
+				printf("Failed to read file '%.*s'\n", FmtStrViewArgs(path));
+				return {};
 			}
 
 			SvgRasterizer rasterizer = { };
-			if (!rasterizer.ParseMemory({ reinterpret_cast<char*>(fileContent.get()), fileSize })) {
-				printf("Failed to decode image file '%.*s'\n", FmtStrViewArgs(result.JacketFilePath));
-				return result;
+			if (!rasterizer.ParseMemory({ reinterpret_cast<char*>(fileContent.get()), fileSize }))
+			{
+				printf("Failed to decode image file '%.*s'\n", FmtStrViewArgs(path));
+				return {};
 			}
-			Rasterize(rasterizer, result.JacketTexture);
-
-			return result;
+			return rasterizer.Rasterize();
 		});
 	}
 
@@ -1783,16 +1785,7 @@ namespace PeepoDrumKit
 			Audio::Engine.EnsureStreamRunning();
 		}
 
-		static constexpr Time maxJacketFadeOutDelaySafetyLimit = Time::FromSec(0.5);
-		const b8 jacketHasFadedOut = (context.SongJacketFadeAnimationCurrent <= 0.01f || loadJacketStopwatch.GetElapsed() >= maxJacketFadeOutDelaySafetyLimit);
-
-		if (loadJacketFuture.valid() && loadJacketFuture._Is_ready() && jacketHasFadedOut)
-		{
-			AsyncLoadJacketResult loadResult = loadJacketFuture.get();
-
-			context.SongJacketFilePath = std::move(loadResult.JacketFilePath);
-			context.JacketTexture = std::move(loadResult.JacketTexture);
-			context.SongJacketFadeAnimationTarget = !context.JacketTexture.IsValid() ? 0.0f : 1.0f;
-		}
+		if (loadJacketFuture.valid() && loadJacketFuture._Is_ready())
+			UploadBitmap(loadJacketFuture.get(), context.JacketTexture);
 	}
 }

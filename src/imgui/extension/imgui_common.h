@@ -59,7 +59,7 @@ namespace ImGui
 	b8 SpinFloat(cstr label, f32* v, f32 step = 0.0f, f32 step_fast = 0.0f, cstr format = "%.3f", ImGuiInputTextFlags flags = 0);
 	b8 SpinDouble(cstr label, f64* v, f64 step = 0.0, f64 step_fast = 0.0, cstr format = "%.6f", ImGuiInputTextFlags flags = 0);
 
-	struct PathInputTextWithBrowserButtonResult { b8 InputTextEdited; b8 BrowseButtonClicked; };
+	struct PathInputTextWithBrowserButtonResult { b8 InputTextEdited; b8 InputTextDeactivatedAfterEdit; b8 BrowseButtonClicked; };
 	PathInputTextWithBrowserButtonResult PathInputTextWithHintAndBrowserDialogButton(cstr label, cstr labelbutton, cstr hint, std::string* str, ImGuiInputTextFlags flags = 0);
 
 	// NOTE: As noted in https://github.com/ocornut/imgui/issues/3556
@@ -121,7 +121,6 @@ namespace ImGui
 	}
 
 	void DrawStar(ImDrawList* drawList, vec2 center, f32 outerRadius, f32 innerRadius, u32 color, f32 thicknessOrZeroToFill = 1.0f);
-	void DrawStarDecimals(ImDrawList* drawList, Rect availRect, f32 outerRadius, f32 innerRadius, u32 color, f32 thicknessOrZeroToFill = 1.0f, std::string_view text = "");
 
 	namespace Property
 	{

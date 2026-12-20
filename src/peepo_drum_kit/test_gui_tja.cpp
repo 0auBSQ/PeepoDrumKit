@@ -314,14 +314,10 @@ namespace PeepoDrumKit
 			for (size_t courseIndex = 0; courseIndex < LoadedTJAFile.Parsed.Courses.size(); courseIndex++)
 			{
 				const TJA::ParsedCourse& course = LoadedTJAFile.Parsed.Courses[courseIndex];
-				f64 levelRound = Round(course.Metadata.LEVEL, std::pow(10, -course.Metadata.LEVEL_DECIMALPLACES));
-				f64 levelWhole, levelFrac = std::modf(levelRound, &levelWhole);
-
-				char tabNameBuffer[64];
-				sprintf_s(tabNameBuffer, "%s x%.0f%s (%s)###Course[%zu]",
+				char tabNameBuffer[640];
+				sprintf_s(tabNameBuffer, "%s x%.*f (%s)###Course[%zu]",
 					TJADifficultyTypeNames[EnumToIndex(course.Metadata.COURSE)],
-					levelWhole,
-					(course.Metadata.LEVEL_DECIMALPLACES == 0) ? "" : (10 * levelFrac >= 5) ? "+" : "",
+					course.Metadata.LEVEL_DECIMALPLACES, course.Metadata.LEVEL,
 					GetTJAStyleModeName(course.Metadata.STYLE).c_str(),
 					courseIndex);
 

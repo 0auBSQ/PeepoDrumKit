@@ -60,7 +60,6 @@ namespace PeepoDrumKit
 		ChartGraphicsResources Gfx;
 
 		std::string SongSourceFilePath;
-		std::string SongJacketFilePath;
 		Audio::WaveformMipChain SongWaveformL;
 		Audio::WaveformMipChain SongWaveformR;
 		f32 SongWaveformFadeAnimationCurrent = 0.0f;
@@ -68,7 +67,6 @@ namespace PeepoDrumKit
 
 		CustomDraw::GPUTexture JacketTexture = {};
 		f32 SongJacketFadeAnimationCurrent = 0.0f;
-		f32 SongJacketFadeAnimationTarget = 0.0f;
 
 		Undo::UndoHistory Undo;
 

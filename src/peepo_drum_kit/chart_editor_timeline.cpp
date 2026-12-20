@@ -2926,7 +2926,8 @@ namespace PeepoDrumKit
 				const auto& io = Gui::GetIO();
 				const auto& divisions = io.KeyAlt ? Settings.General.GridBarDivisionsPrecise.Value
 					: io.KeyShift ? Settings.General.GridBarDivisionsRough.Value
-					: Settings.General.GridBarDivisions.Value;
+					: *Settings.General.TimelineSkipOddGridDivisions ? Settings.General.GridBarDivisions.Value
+					: Settings.General.GridBarDivisionsPrecise.Value;
 				const i32 step = io.KeyAlt ? 1 : io.KeyShift ? 12 : 4;
 				i32 last = divisions.empty() ? 0 : divisions.back();
 				if (increaseGrid) {
@@ -3347,7 +3348,6 @@ namespace PeepoDrumKit
 		// BUG: Freaks out when zoomed in too far / the timeline is too long (16min song for example) float precision issue (?)
 		Camera.UpdateAnimations();
 		Gui::AnimateExponential(&context.SongWaveformFadeAnimationCurrent, context.SongWaveformFadeAnimationTarget, *Settings.Animation.TimelineWaveformFadeSpeed);
-		Gui::AnimateExponential(&context.SongJacketFadeAnimationCurrent, context.SongJacketFadeAnimationTarget, *Settings.Animation.TimelineJacketFadeSpeed); // actually displayed in Game Preview
 		Gui::AnimateExponential(&RangeSelectionExpansionAnimationCurrent, RangeSelectionExpansionAnimationTarget, *Settings.Animation.TimelineRangeSelectionExpansionSpeed);
 
 		const f32 worldSpaceCursorXAnimationTarget = Camera.TimeToWorldSpaceX(context.GetCursorTime());

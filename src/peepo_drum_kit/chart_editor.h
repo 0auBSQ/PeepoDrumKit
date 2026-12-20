@@ -36,12 +36,6 @@ namespace PeepoDrumKit
 		Audio::WaveformMipChain WaveformL, WaveformR;
 	};
 
-	struct AsyncLoadJacketResult
-	{
-		std::string JacketFilePath;
-		CustomDraw::GPUTexture JacketTexture = {};
-	};
-
 	struct ChartEditor
 	{
 	public:
@@ -83,9 +77,8 @@ namespace PeepoDrumKit
 
 		std::future<AsyncImportChartResult> importChartFuture {};
 		std::future<AsyncLoadSongResult> loadSongFuture {};
-		std::future<AsyncLoadJacketResult> loadJacketFuture {};
+		std::future<RasterizedBitmap> loadJacketFuture {};
 		CPUStopwatch loadSongStopwatch = {};
-		CPUStopwatch loadJacketStopwatch = {};
 		b8 createBackupOfOriginalTJABeforeOverwriteSave = false;
 		b8 wasAudioEngineRunningIdleOnFocusLost = false;
 		b8 tryToCloseApplicationOnNextFrame = false;

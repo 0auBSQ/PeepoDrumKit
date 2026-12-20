@@ -409,6 +409,7 @@ namespace ImGui
 
 		ImGui::SetNextItemWidth(Max(1.0f, (ImGui::GetContentRegionAvail().x - 1.0f) - (buttonSize + style.ItemInnerSpacing.x)));
 		result.InputTextEdited = PathInputTextWithHint(label, hint, str, flags);
+		result.InputTextDeactivatedAfterEdit = ImGui::IsItemDeactivatedAfterEdit();
 
 		ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, { style.FramePadding.y, style.FramePadding.y });
 		ImGui::SameLine(0, style.ItemInnerSpacing.x);
@@ -459,35 +460,5 @@ namespace ImGui
 			drawList->PathLineTo(outer[4]); drawList->PathLineTo(inner[4]);
 			drawList->PathStroke(color, ImDrawFlags_Closed, thicknessOrZeroToFill);
 		}
-	}
-
-	void DrawStarDecimals(ImDrawList* drawList, Rect availRect, f32 outerRadius, f32 innerRadius, u32 color, f32 thicknessOrZeroToFill, std::string_view text)
-	{
-		if (text.empty())
-			return;
-
-		constexpr f32 imGuiBgAlphaMul = 1.4;
-		ImU32 textColor, textBgColor;
-		auto [outer, inner] = GetStarPoints(availRect.GetCenter(), outerRadius, innerRadius);
-
-		vec2 textSize = CalcTextSize(text);
-		Rect textSpaceRect = { { inner[3].x, inner[0].y }, { inner[1].x, inner[2].y } };
-		Rect textRect = Rect::FromCenterSize(textSpaceRect.GetCenter(), textSize);
-
-		if (thicknessOrZeroToFill <= 0.0f) { // only if rightmost
-			textColor = ColorU32WithNewAlpha(GetColorU32(ImGuiCol_FrameBg), ColorConvertU32ToFloat4(color).w);
-			textBgColor = ColorU32WithNewAlpha(color, GetStyleColorVec4(ImGuiCol_FrameBg).w * imGuiBgAlphaMul);
-			if (textRect.BR.x > availRect.BR.x) // prevent from exceeding right border (all stars filled and need not care)
-				textRect += vec2(availRect.BR.x - textRect.BR.x, 0);
-		}
-		else {
-			textColor = color;
-			textBgColor = GetColorU32(ImGuiCol_FrameBg, imGuiBgAlphaMul);
-			if (textRect.TL.x < availRect.TL.x) // prevent from overlapping left stars or border
-				textRect += vec2(availRect.TL.x - textRect.TL.x, 0);
-		}
-		vec2 padSize = { GetStyle().FramePadding.x, 0 };
-		drawList->AddRectFilled(textRect.TL - padSize, textRect.BR + padSize, textBgColor);
-		drawList->AddText(textRect.TL, textColor, text.data(), text.data() + text.size());
 	}
 }

@@ -133,22 +133,31 @@ namespace PeepoDrumKit
 		}
 	}
 
+	std::string ChartCourse::LevelText() const
+	{
+		return ASCII::ToStringWithFixedBufferInput([&](char* begin, char* end)
+		{
+			return std::to_chars(begin, end, Level, std::chars_format::fixed, LevelDecimalPlaces);
+		});
+	}
+
 	std::string ChartCourse::ToString(OmitLevel omitLevel) const
 	{
-		constexpr cstr fmts[] = { u8"%s ★%.0f%s %s", u8"%.0s★%.0f%s %s", u8"%.0s★%.0f%s%.0s" };
-		cstr fmt = fmts[std::array{ 0, 1, 1, 2 } [EnumToIndex(omitLevel)] ];
-		f64 levelRound = Round(Level, std::pow(10, -LevelDecimalPlaces));
-		f64 levelWhole, levelFrac = std::modf(levelRound, &levelWhole);
-
-		std::string buffer;
-		buffer.resize(96);
-		int len = sprintf_s(buffer.data(), buffer.size(), fmt,
-			UI_StrRuntime(DifficultyTypeNames[EnumToIndex(Type)]),
-			levelWhole,
-			(LevelDecimalPlaces == 0) ? "" : (10 * levelFrac >= DifficultyLevelDecimal::PlusThreshold) ? "+" : "",
-			GetStyleName(Style, PlayerSide, omitLevel >= ChartCourse::OmitLevel::PlayerCount).data());
-		buffer.resize(std::max(0, len)); // set to empty if -1
-		return buffer;
+		std::string label;
+		if (omitLevel == OmitLevel::None)
+		{
+			label += UI_StrRuntime(DifficultyTypeNames[EnumToIndex(Type)]);
+			label += ' ';
+		}
+		label += u8"★";
+		label += LevelText();
+		if (omitLevel != OmitLevel::PlayerSide)
+		{
+			const auto style = GetStyleName(Style, PlayerSide, omitLevel == OmitLevel::PlayerCount);
+			if (!style.empty())
+				label += " " + style;
+		}
+		return label;
 	}
 
 	Beat FindCourseMaxUsedBeat(const ChartCourse& course)
