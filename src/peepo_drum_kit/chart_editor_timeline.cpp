@@ -423,19 +423,19 @@ namespace PeepoDrumKit
 		const i32 gridLineModToSkip = (1 << gridLineSubDivisions);
 		i32 gridLineIndex = 0;
 
-		const Time chartDuration = context.GetUsedDurationFast();
-		const Beat chartBeatDuration = context.GetUsedBeatDurationFast();
+		const CourseBeatRange range = context.GetUsedBeatRangeFast();
 		context.ChartSelectedCourse->TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
 			const Time timeIt = context.ChartSelectedCourse->TempoMap.BeatToTime(it.Beat);
+			const bool pastEnd = !range.Contains(it.Beat);
 
 			if ((gridLineIndex++ % gridLineModToSkip) == 0)
 			{
 				if (timeIt >= minMaxVisibleTime.Min && timeIt <= minMaxVisibleTime.Max)
-					perGridFunc(ForEachGridLineData { timeIt, it.BarIndex, it.IsBar, it.Beat, it.Beat >= chartBeatDuration });
+					perGridFunc(ForEachGridLineData { timeIt, it.BarIndex, it.IsBar, it.Beat, pastEnd });
 			}
 
-			if (timeIt >= minMaxVisibleTime.Max || (it.IsBar && it.Beat >= chartBeatDuration))
+			if (timeIt >= minMaxVisibleTime.Max || (it.IsBar && pastEnd))
 				return ControlFlow::Break;
 			else
 				return ControlFlow::Fallthrough;
@@ -885,7 +885,7 @@ namespace PeepoDrumKit
 		}
 		else if constexpr (std::is_same_v<T, LyricChange>)
 		{
-			const Beat chartBeatDuration = context.GetUsedBeatDurationFast();
+			const Beat chartBeatDuration = context.GetUsedBeatRangeFast().End();
 
 			Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
 			for (size_t i = 0; i < list.size(); i++)
@@ -1575,7 +1575,8 @@ namespace PeepoDrumKit
 			if (!valid) out.clear();
 			return out;
 		};
-		static constexpr auto copyAllSelectedItems = [](const ChartCourse& course) -> std::vector<GenericListStructWithType>
+		std::vector<size_t> indices;
+		auto copyAllSelectedItems = [&](const ChartCourse& course) -> std::vector<GenericListStructWithType>
 		{
 			std::vector<GenericListStructWithType> out;
 			size_t selectionCount = 0; ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it) { selectionCount++; });
@@ -1584,6 +1585,7 @@ namespace PeepoDrumKit
 				out.reserve(selectionCount);
 				ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it)
 				{
+					if (action != ClipboardAction::Copy) indices.push_back(it.Index);
 					auto& itemValue = out.emplace_back();
 					itemValue.List = it.List;
 					TryGetGenericStruct(course, it.List, it.Index, itemValue.Value);
@@ -1618,7 +1620,7 @@ namespace PeepoDrumKit
 				}
 
 				Gui::SetClipboardText(itemsToClipboardText(selectedItems, findBaseBeat(selectedItems)).c_str());
-				context.Undo.Execute<Commands::RemoveMultipleGenericItems_Cut>(&course, std::move(selectedItems));
+				context.Undo.Execute<Commands::ClipboardEdit>(&course, action, std::move(selectedItems), std::move(indices));
 			}
 		} break;
 		case ClipboardAction::Copy:
@@ -1637,17 +1639,38 @@ namespace PeepoDrumKit
 				const Beat baseBeat = FloorBeatToCurrentGrid(context.GetCursorBeat()) - findBaseBeat(clipboardItems);
 				for (auto& item : clipboardItems) { SetBeat(GetBeat(item) + baseBeat, item); }
 
-				auto itemAlreadyExistsOrIsBad = [&](const GenericListStructWithType& item)
+				// Preserve the text order of commands at the same beat. Each accepted
+				// insertion shifts later positions in the same row by one.
+				std::stable_sort(clipboardItems.begin(), clipboardItems.end(), [](const auto& a, const auto& b)
 				{
-					const b8 requireStartAfterLastEnd = ListIsStartAfterLastEndRequired(item.List);
-					auto check = [&](auto& list, auto& i)
+					return a.List != b.List ? a.List < b.List : GetBeat(a) < GetBeat(b);
+				});
+				GenericList previousList = GenericList::Count;
+				Beat previousStart{}, previousEnd{};
+				size_t inserted = 0;
+				indices.reserve(clipboardItems.size());
+				erase_remove_if(clipboardItems, [&](const GenericListStructWithType& item)
+				{
+					const Beat start = GetBeat(item), end = start + GetBeatDuration(item);
+					const bool strict = ListIsStartAfterLastEndRequired(item.List);
+					if (start < Beat::Zero() || start.IsOpenEnd() || end < start)
+						return true;
+					if (previousList != item.List)
+						inserted = 0;
+					else if (ListHasDurations(item.List) && !CheckNoOverlappingBeat(previousStart, previousEnd, start, end, strict, true, true))
+						return true;
+
+					return ApplySingleGenericList(item.List, [&](const auto& list)
 					{
-						return (GetBeat(i) < Beat::Zero())
-							|| (list.TryFindOverlappingBeatUntrusted(GetBeat(i), GetBeat(i) + GetBeatDuration(i), requireStartAfterLastEnd) != nullptr);
-					};
-					return ApplySingleGenericList(item.List, check, false, course, item.Value);
-				};
-				erase_remove_if(clipboardItems, itemAlreadyExistsOrIsBad);
+						if (list.TryFindOverlappingBeatUntrusted(start, end, strict, true, true))
+							return true;
+						indices.push_back(LinearlySearchForInsertionIndex(list, start) + inserted++);
+						previousList = item.List;
+						previousStart = start;
+						previousEnd = end;
+						return false;
+					}, true, course);
+				});
 
 				if (!clipboardItems.empty())
 				{
@@ -1657,7 +1680,7 @@ namespace PeepoDrumKit
 					for (const auto& item : clipboardItems)
 						if (isFirstNote && IsNotesList(item.List)) { PlaySoundEffectTypeForNoteType(context, item.Value.POD.Note.Type); isFirstNote = false; }
 
-					context.Undo.Execute<Commands::AddMultipleGenericItems_Paste>(&course, std::move(clipboardItems));
+					context.Undo.Execute<Commands::ClipboardEdit>(&course, action, std::move(clipboardItems), std::move(indices));
 				}
 			}
 		} break;
@@ -1671,7 +1694,7 @@ namespace PeepoDrumKit
 						TempDeletedNoteAnimationsBuffer.push_back(DeletedNoteAnimation { item.Value.POD.Note, context.ChartSelectedBranch, 0.0f });
 				}
 
-				context.Undo.Execute<Commands::RemoveMultipleGenericItems>(&course, std::move(selectedItems));
+				context.Undo.Execute<Commands::ClipboardEdit>(&course, action, std::move(selectedItems), std::move(indices));
 			}
 		} break;
 		default: { assert(false); } break;
@@ -3979,11 +4002,12 @@ namespace PeepoDrumKit
 					gridColorHex,
 					GridSnapLineAnimationCurrent);
 				const Beat first = Max(minVisibleBeat, Beat::Zero());
-				const Beat last = Min(maxVisibleBeat, context.GetUsedBeatDurationFast());
+				const CourseBeatRange range = context.GetUsedBeatRangeFast();
+				const Beat last = Min(maxVisibleBeat, range.End());
 				// Skip subpixel grid lines without changing the snapping step.
 				const i32 lineBudget = Max(1, static_cast<i32>(Regions.Content.GetWidth()) * 2);
 				const i64 stride = Max<i64>(1, i64((last - first) / gridBeatSnap) / lineBudget + 1);
-				for (Beat beatIt = first; beatIt <= last; beatIt += gridBeatSnap * stride)
+				for (Beat beatIt = first; beatIt <= last && range.Contains(beatIt); beatIt += gridBeatSnap * stride)
 				{
 					const vec2 screenSpaceTL = LocalToScreenSpace(vec2(Camera.TimeToLocalSpaceX(context.BeatToTime(beatIt)), 0.0f));
 					DrawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, Regions.Content.GetHeight()), gridSnapLineColor);

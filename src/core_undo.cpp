@@ -40,8 +40,7 @@ namespace Undo
 		commandToExecute->CreationTime = CPUTime::GetNow();
 		commandToExecute->LastMergeTime = {};
 
-		HasPendingChanges = true;
-		NumberOfChangesMade++;
+		NotifyChangesWereMade();
 
 		if (!RedoStack.empty())
 			RedoStack.clear();
@@ -87,7 +86,7 @@ namespace Undo
 			if (UndoStack.empty())
 				break;
 
-			HasPendingChanges = true;
+			NotifyChangesWereMade();
 			RedoStack.emplace_back(VectorPop(UndoStack))->Undo();
 		}
 	}
@@ -99,7 +98,7 @@ namespace Undo
 			if (RedoStack.empty())
 				break;
 
-			HasPendingChanges = true;
+			NotifyChangesWereMade();
 			UndoStack.emplace_back(VectorPop(RedoStack))->Redo();
 		}
 	}

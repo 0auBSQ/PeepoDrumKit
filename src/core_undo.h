@@ -51,7 +51,8 @@ namespace Undo
 		std::vector<std::unique_ptr<Command>> UndoStack, RedoStack;
 		std::vector<std::unique_ptr<Command>> CommandsToExecutedAtEndOfFrame;
 		b8 HasPendingChanges = false;
-		i32 NumberOfChangesMade = 0;
+		// Never reset while a background Open may be comparing against an earlier state.
+		u64 Revision = 0;
 
 		i32 NumberOfCommandsToDisallowMergesFor = 0;
 		Time CommandMergeTimeThreshold = Time::FromSec(2.0);
@@ -82,8 +83,8 @@ namespace Undo
 
 		inline b8 CanUndo() const { return !UndoStack.empty(); }
 		inline b8 CanRedo() const { return !RedoStack.empty(); }
-		inline void NotifyChangesWereMade() { HasPendingChanges = true; NumberOfChangesMade++; }
-		inline void ClearChangesWereMade() { HasPendingChanges = false; NumberOfChangesMade = 0; }
+		inline void NotifyChangesWereMade() { HasPendingChanges = true; ++Revision; }
+		inline void ClearChangesWereMade() { HasPendingChanges = false; ++Revision; }
 
 		inline void DisallowMergeForLastCommand() { NumberOfCommandsToDisallowMergesFor = 1; }
 		inline void ResetMergeTimeThresholdStopwatch() { LastExecutedCommandStopwatch.Restart(); }

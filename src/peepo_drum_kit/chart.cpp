@@ -163,7 +163,7 @@ namespace PeepoDrumKit
 	Beat FindCourseMaxUsedBeat(const ChartCourse& course)
 	{
 		// NOTE: Technically only need to look at the last item of each sorted list **but just to be sure**, in case there is something wonky going on with out-of-order durations or something
-		Beat maxBeat = Beat::Zero();
+		Beat maxBeat = course.ExtraCommands.empty() ? Beat::Zero() : course.ExtraCommands.back().first;
 		ApplyForEachGenericList([&](GenericList list, const auto& typedList)
 		{
 			for (const auto& v : typedList)
@@ -175,7 +175,7 @@ namespace PeepoDrumKit
 	Beat FindCourseMaxUsedBeatFast(const ChartCourse& course)
 	{
 		// NOTE: Fast version by only look at the last item of each sorted list
-		Beat maxBeat = Beat::Zero();
+		Beat maxBeat = course.ExtraCommands.empty() ? Beat::Zero() : course.ExtraCommands.back().first;
 		ApplyForEachGenericList([&](GenericList list, const auto& typedList)
 		{
 			if (!typedList.empty()) {
@@ -405,10 +405,7 @@ namespace PeepoDrumKit
 			outCourse.Metadata.Others = inCourse.OtherMetadata;
 
 			// Keep trailing bars in beat space to avoid rounding across a boundary on repeated saves.
-			Beat inChartMaxUsedBeat = FindCourseMaxUsedBeat(inCourse);
-			if (!inCourse.ExtraCommands.empty())
-				inChartMaxUsedBeat = Max(inChartMaxUsedBeat, inCourse.ExtraCommands.back().first);
-			const Beat inChartBeatDuration = in.GetCourseEndBeat(inCourse);
+			const CourseBeatRange range = in.GetUsedBeatRange(inCourse);
 			std::vector<TJA::ConvertedMeasure> outConvertedMeasures;
 
 			bool beforeStart = false;
@@ -431,12 +428,12 @@ namespace PeepoDrumKit
 					return false;
 				}
 			}
-			const Beat end = Max(inChartMaxUsedBeat, inChartBeatDuration);
+			const Beat end = range.End();
 			inCourse.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 			{
-				if (it.Beat > end) return ControlFlow::Break;
+				if (!range.Contains(it.Beat)) return ControlFlow::Break;
+				// A command can sit after the final comma. A note or roll tail needs a slot.
 				const bool boundary = it.Beat == end && it.Beat > Beat::Zero() && lastNoteEnd < end;
-				if (boundary && inChartMaxUsedBeat < end) return ControlFlow::Break;
 				const size_t index = outConvertedMeasures.size();
 				auto& measure = outConvertedMeasures.emplace_back();
 				measure.StartTime = it.Beat;

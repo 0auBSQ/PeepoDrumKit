@@ -569,6 +569,8 @@ namespace PeepoDrumKit
 		};
 	}
 
+	enum class ClipboardAction : u8 { Cut, Copy, Paste, Delete };
+
 	// NOTE: Generic chart commands
 	namespace Commands
 	{
@@ -662,16 +664,58 @@ namespace PeepoDrumKit
 			b8 UpdateTempoMap, UpdateNotes = false;
 		};
 
-		struct AddMultipleGenericItems_Paste : AddMultipleGenericItems
+		// A beat alone does not identify an imported command. Replay the exact list
+		// positions in insertion order and erase them in reverse order.
+		struct ClipboardEdit : Undo::Command
 		{
-			using AddMultipleGenericItems::AddMultipleGenericItems;
-			Undo::CommandInfo GetInfo() const override { return { "Paste Items" }; }
-		};
+			ClipboardEdit(ChartCourse* course, ClipboardAction action, std::vector<GenericListStructWithType> items, std::vector<size_t> indices)
+				: Course(course), Action(action), Items(std::move(items)), Indices(std::move(indices))
+			{
+				assert(Items.size() == Indices.size());
+				for (const auto& item : Items)
+				{
+					UpdateTempoMap |= NeedRebuildAccelerationStructureOnRefresh(item.List);
+					UpdateNotes |= IsNotesList(item.List);
+				}
+			}
 
-		struct RemoveMultipleGenericItems_Cut : RemoveMultipleGenericItems
-		{
-			using RemoveMultipleGenericItems::RemoveMultipleGenericItems;
-			Undo::CommandInfo GetInfo() const override { return { "Cut Items" }; }
+			void Apply(bool insert)
+			{
+				for (size_t i = 0; i < Items.size(); ++i)
+				{
+					const size_t pos = insert ? i : Items.size() - 1 - i;
+					const auto& item = Items[pos];
+					const size_t index = Indices[pos];
+					ApplySingleGenericList(item.List, [&](auto& list, const auto& value)
+					{
+						if (insert)
+							list.Sorted.insert(list.begin() + index, value);
+						else
+							list.RemoveAtIndex(index);
+						return true;
+					}, false, *Course, item.Value);
+				}
+				if (UpdateTempoMap)
+					Course->TempoMap.RebuildAccelerationStructure();
+				if (UpdateTempoMap || UpdateNotes)
+					Course->RecalculateNoteStates();
+			}
+
+			void Undo() override { Apply(Action != ClipboardAction::Paste); }
+			void Redo() override { Apply(Action == ClipboardAction::Paste); }
+			Undo::MergeResult TryMerge(Undo::Command&) override { return Undo::MergeResult::Failed; }
+			Undo::CommandInfo GetInfo() const override
+			{
+				if (Action == ClipboardAction::Paste) return { "Paste Items" };
+				if (Action == ClipboardAction::Cut) return { "Cut Items" };
+				return { "Remove Items" };
+			}
+
+			ChartCourse* Course;
+			ClipboardAction Action;
+			std::vector<GenericListStructWithType> Items;
+			std::vector<size_t> Indices;
+			b8 UpdateTempoMap = false, UpdateNotes = false;
 		};
 
 		struct ChangeMultipleGenericProperties : Undo::Command

@@ -196,7 +196,6 @@ namespace PeepoDrumKit
 	//		 so that a line drawn at worldspace position { x = 0.0f } is fully visible
 	static constexpr f32 TimelineCameraBaseScrollX = -32.0f;
 
-	enum class ClipboardAction : u8 { Cut, Copy, Paste, Delete };
 	enum class SelectionAction : u8 {
 		SelectAll, UnselectAll, InvertAll,
 		SelectToEnd, SelectAllWithinRangeSelection,

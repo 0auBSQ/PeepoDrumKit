@@ -407,7 +407,7 @@ namespace PeepoDrumKit
 	};
 
 	template <typename Func>
-	static void ForEachBarOnNoteLane(const ChartCourse& course, BranchType branch, Beat maxBeatDuration, std::function<vec2(Complex)> scrollPosToView, Func perBarFunc)
+	static void ForEachBarOnNoteLane(const ChartCourse& course, BranchType branch, CourseBeatRange range, std::function<vec2(Complex)> scrollPosToView, Func perBarFunc)
 	{
 		BeatSortedForwardIterator<TempoChange> tempoChangeIt {};
 		BeatSortedForwardIterator<ScrollChange> scrollChangeIt {};
@@ -418,7 +418,7 @@ namespace PeepoDrumKit
 
 		course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
-			if (it.Beat > maxBeatDuration)
+			if (!range.Contains(it.Beat))
 				return ControlFlow::Break;
 
 			if (!it.IsBar)
@@ -774,7 +774,7 @@ namespace PeepoDrumKit
 			const Time cursorTimeOrAnimated = isPlayback ? exactCursorBeatAndTime.Time : animatedCursorTime;
 			const Beat cursorBeatOrAnimatedTrunc = isPlayback ? exactCursorBeatAndTime.Beat : course->TempoMap.TimeToBeat(animatedCursorTime, true);
 			const auto cursorHBScrollBeatOrAnimated = course->TempoMap.BeatAndTimeToHBScrollBeatTick(cursorBeatOrAnimatedTrunc, cursorTimeOrAnimated);
-			const Beat chartBeatDuration = context.GetUsedBeatDurationFast(*course);
+			const CourseBeatRange range = context.Chart.GetUsedBeatRangeFast(*course);
 
 			const auto* lastGogo = gogoRanges.TryFindLastAtBeat(cursorBeatOrAnimatedTrunc);
 			const b8 isGogo = (lastGogo != nullptr && cursorBeatOrAnimatedTrunc < lastGogo->GetEnd());
@@ -881,7 +881,7 @@ namespace PeepoDrumKit
 			const auto scrollPosToView = GetScrollPosToView(scrollPosViewType);
 			const auto pxWorldPer4Beats = GetPx720pScrollDistanceView4Beats(context.Chart.ScrollDistance4BeatsType) * GameCamera::ScaleFrom720p;
 			drawList->ChannelsSetCurrent(2);
-			ForEachBarOnNoteLane(*course, branch, chartBeatDuration, scrollPosToView, [&](const ForEachBarLaneData& it)
+			ForEachBarOnNoteLane(*course, branch, range, scrollPosToView, [&](const ForEachBarLaneData& it)
 			{
 				const vec2 lane = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
 				const f32 laneX = lane.x, laneY = lane.y;

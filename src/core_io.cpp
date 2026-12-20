@@ -161,7 +161,8 @@ namespace File
 		if (::ReadFile(fileHandle, fileContent.get(), static_cast<DWORD>(fileSize), &bytesRead, nullptr) == FALSE)
 			return UniqueFileContent {};
 
-		assert(bytesRead == fileSize);
+		if (bytesRead != fileSize)
+			return UniqueFileContent {};
 		fileContent[fileSize] = '\0';
 
 		return UniqueFileContent { std::move(fileContent), fileSize };

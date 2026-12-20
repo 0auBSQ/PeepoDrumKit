@@ -78,13 +78,10 @@ namespace PeepoDrumKit
 
 		Time GetUsedDuration() const { return GetUsedDuration(*ChartSelectedCourse); }
 		Time GetUsedDurationFast() const { return GetUsedDurationFast(*ChartSelectedCourse); }
-		Beat GetUsedBeatDuration() const { return GetUsedBeatDuration(*ChartSelectedCourse); }
-		Beat GetUsedBeatDurationFast() const { return GetUsedBeatDurationFast(*ChartSelectedCourse); }
+		CourseBeatRange GetUsedBeatRangeFast() const { return Chart.GetUsedBeatRangeFast(*ChartSelectedCourse); }
 
 		Time GetUsedDuration(const ChartCourse& course) const { return Chart.GetUsedDuration(course); }
 		Time GetUsedDurationFast(const ChartCourse& course) const { return Chart.GetUsedDurationFast(course); }
-		Beat GetUsedBeatDuration(const ChartCourse& course) const { return Chart.GetUsedBeatDuration(course); }
-		Beat GetUsedBeatDurationFast(const ChartCourse& course) const { return Chart.GetUsedBeatDurationFast(course); }
 
 		void ResetChartsCompared() { ChartsCompared = { { ChartSelectedCourse, { ChartSelectedBranch } } }; CompareMode = false; }
 		std::string ExportError;

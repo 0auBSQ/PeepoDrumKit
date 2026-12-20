@@ -1149,7 +1149,7 @@ namespace PeepoDrumKit
 			{
 				if (Gui::Begin(UI_WindowName("TAB_TJA_EXPORT_DEBUG_VIEW"), &PersistentApp.LastSession.ShowWindow_TJAExportTest, ImGuiWindowFlags_MenuBar))
 				{
-					static struct { b8 RoundTripCheck = false, Update = true; i32 Changes = -1, Undos = 0, Redos = 0; std::string Text, DebugLog; ChartProject DebugChart; ::TextEditor Editor = CreateImGuiColorTextEditWithNiceTheme(); } exportDebugViewData;
+					static struct { b8 RoundTripCheck = false, Update = true; u64 Revision = 0; std::string Text, DebugLog; ChartProject DebugChart; ::TextEditor Editor = CreateImGuiColorTextEditWithNiceTheme(); } exportDebugViewData;
 
 					if (Gui::BeginMenuBar())
 					{
@@ -1164,9 +1164,11 @@ namespace PeepoDrumKit
 						Gui::PopStyleColor();
 					}
 
-					if (context.Undo.NumberOfChangesMade != exportDebugViewData.Changes) { exportDebugViewData.Update = true; exportDebugViewData.Changes = context.Undo.NumberOfChangesMade; }
-					if (context.Undo.UndoStack.size() != exportDebugViewData.Undos) { exportDebugViewData.Update = true; exportDebugViewData.Undos = static_cast<i32>(context.Undo.UndoStack.size()); }
-					if (context.Undo.RedoStack.size() != exportDebugViewData.Redos) { exportDebugViewData.Update = true; exportDebugViewData.Redos = static_cast<i32>(context.Undo.RedoStack.size()); }
+					if (context.Undo.Revision != exportDebugViewData.Revision)
+					{
+						exportDebugViewData.Update = true;
+						exportDebugViewData.Revision = context.Undo.Revision;
+					}
 					if (exportDebugViewData.Update)
 					{
 						exportDebugViewData.Update = false;
@@ -1306,6 +1308,7 @@ namespace PeepoDrumKit
 				}
 				Gui::EndPopup();
 			}
+			if (!isPopupOpen) saveConfirmationPopup.OnSuccessFunction = {};
 			Gui::PopStyleVar(2);
 		}
 
@@ -1519,46 +1522,51 @@ namespace PeepoDrumKit
 		return SaveChart(context);
 	}
 
+	AsyncImportChartResult AsyncImportChartResult::Read(std::string path, u64 revision)
+	{
+		AsyncImportChartResult result {};
+		result.ChartFilePath = std::move(path);
+		result.Revision = revision;
+
+		auto file = File::ReadAllBytes(result.ChartFilePath);
+		if (!file.Content || file.AsString().empty())
+		{
+			result.Error = file.Content ? "The file is empty." : "Could not read the file. Check the path and file permissions.";
+			return result;
+		}
+
+		const auto bytes = file.AsString();
+		const std::string utf8 = UTF8::HasBOM(bytes) ? std::string(UTF8::TrimBOM(bytes)) : UTF8::FromShiftJIS(bytes);
+		TJA::ErrorList warnings;
+		const auto parsed = TJA::ParseTokens(TJA::TokenizeLines(TJA::SplitLines(utf8)), warnings);
+		// Recoverable diagnostics are common in playable charts. Require a real course.
+		if (!CreateChartProjectFromTJA(parsed, result.Chart) || result.Chart.Courses.empty())
+			result.Error = "No chart could be loaded. Check that the file contains a #START section.";
+		result.CreateBackup = !parsed.HasPeepoDrumKitComment;
+		return result;
+	}
+
+	AsyncImportChartResult::Outcome AsyncImportChartResult::TryApply(ChartContext& context)
+	{
+		if (!Error.empty() || Chart.Courses.empty())
+			return Outcome::Failed;
+		if (context.Undo.Revision != Revision)
+			return Outcome::DocumentChanged;
+
+		context.ReplaceChart(std::move(Chart), std::move(ChartFilePath));
+		PersistentApp.RecentFiles.Add(context.ChartFilePath);
+		return Outcome::Applied;
+	}
+
 	void ChartEditor::StartAsyncImportingChartFile(std::string_view absoluteChartFilePath)
 	{
 		if (importChartFuture.valid())
 			importChartFuture.get();
 
-		PersistentApp.RecentFiles.Add(std::string { absoluteChartFilePath });
-		importChartFuture = std::async(std::launch::async, [tempPathCopy = std::string(absoluteChartFilePath)]() mutable->AsyncImportChartResult
-		{
-			AsyncImportChartResult result {};
-			result.ChartFilePath = std::move(tempPathCopy);
-
-			auto[fileContent, fileSize] = File::ReadAllBytes(result.ChartFilePath);
-			if (fileContent == nullptr || fileSize == 0)
-			{
-				printf("Failed to read file '%.*s'\n", FmtStrViewArgs(result.ChartFilePath));
-				return result;
-			}
-
-			assert(Path::HasExtension(result.ChartFilePath, TJA::Extension));
-
-			const std::string_view fileContentView = std::string_view(reinterpret_cast<const char*>(fileContent.get()), fileSize);
-			if (UTF8::HasBOM(fileContentView))
-				result.TJA.FileContentUTF8 = UTF8::TrimBOM(fileContentView);
-			else
-				result.TJA.FileContentUTF8 = UTF8::FromShiftJIS(fileContentView);
-
-			result.TJA.Lines = TJA::SplitLines(result.TJA.FileContentUTF8);
-			result.TJA.Tokens = TJA::TokenizeLines(result.TJA.Lines);
-			result.TJA.Parsed = ParseTokens(result.TJA.Tokens, result.TJA.ParseErrors);
-
-			if (!CreateChartProjectFromTJA(result.TJA.Parsed, result.Chart))
-			{
-				printf("Failed to create chart from TJA file '%.*s'\n", FmtStrViewArgs(result.ChartFilePath));
-				return result;
-			}
-
-			return result;
-		});
+		importChartFuture = std::async(std::launch::async, AsyncImportChartResult::Read,
+			std::string(absoluteChartFilePath), context.Undo.Revision);
 	}
-	
+
 	void ChartEditor::StartAsyncLoadingSongJacketFile(std::string_view absoluteJacketFilePath)
 	{
 		if (loadJacketFuture.valid())
@@ -1735,16 +1743,27 @@ namespace PeepoDrumKit
 		context.Gfx.UpdateAsyncLoading();
 		context.SfxVoicePool.UpdateAsyncLoading();
 
-		if (importChartFuture.valid() && importChartFuture._Is_ready())
+		if (importChartFuture.valid() && importChartFuture._Is_ready() &&
+			!tryToCloseApplicationOnNextFrame && !saveConfirmationPopup.OnSuccessFunction)
 		{
-			AsyncImportChartResult loadResult = importChartFuture.get();
-
-			// TODO: Maybe also do date version check (?)
-			createBackupOfOriginalTJABeforeOverwriteSave = !loadResult.TJA.Parsed.HasPeepoDrumKitComment;
-
-			context.ReplaceChart(std::move(loadResult.Chart), std::move(loadResult.ChartFilePath));
-			StartAsyncLoadingSongAudioFile(Path::TryMakeAbsolute(context.Chart.SongFileName, context.ChartFilePath));
-			StartAsyncLoadingSongJacketFile(Path::TryMakeAbsolute(context.Chart.SongJacket, context.ChartFilePath));
+			auto result = importChartFuture.get();
+			switch (result.TryApply(context))
+			{
+			case AsyncImportChartResult::Outcome::Failed:
+				Shell::ShowMessageBox("Could not open \"" + result.ChartFilePath + "\"\n\n" + result.Error +
+					"\nThe current chart is still open.", "Peepo Drum Kit - Open failed",
+					Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Error, ApplicationHost::GlobalState.NativeWindowHandle);
+				break;
+			case AsyncImportChartResult::Outcome::DocumentChanged:
+				// A save may target the same file. Read it again after the user's decision.
+				CheckOpenSaveConfirmationPopupThenCall([this, path = std::move(result.ChartFilePath)] { StartAsyncImportingChartFile(path); });
+				break;
+			case AsyncImportChartResult::Outcome::Applied:
+				createBackupOfOriginalTJABeforeOverwriteSave = result.CreateBackup;
+				StartAsyncLoadingSongAudioFile(Path::TryMakeAbsolute(context.Chart.SongFileName, context.ChartFilePath));
+				StartAsyncLoadingSongJacketFile(Path::TryMakeAbsolute(context.Chart.SongJacket, context.ChartFilePath));
+				break;
+			}
 		}
 
 		// NOTE: Just in case there is something wrong with the animation, that could otherwise prevent the song from finishing to load

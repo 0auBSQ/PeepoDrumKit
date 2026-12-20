@@ -16,17 +16,16 @@ namespace PeepoDrumKit
 {
 	struct AsyncImportChartResult
 	{
+		enum class Outcome { Failed, DocumentChanged, Applied };
+
 		std::string ChartFilePath;
 		ChartProject Chart;
+		std::string Error;
+		u64 Revision = 0;
+		b8 CreateBackup = false;
 
-		struct TJATempData
-		{
-			std::string FileContentUTF8;
-			std::vector<std::string_view> Lines;
-			std::vector<TJA::Token> Tokens;
-			TJA::ParsedTJA Parsed;
-			TJA::ErrorList ParseErrors;
-		} TJA;
+		static AsyncImportChartResult Read(std::string path, u64 revision);
+		Outcome TryApply(ChartContext& context);
 	};
 
 	struct AsyncLoadSongResult

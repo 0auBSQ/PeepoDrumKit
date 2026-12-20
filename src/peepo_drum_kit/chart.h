@@ -511,6 +511,16 @@ namespace PeepoDrumKit
 	Beat FindCourseMaxUsedBeat(const ChartCourse& course);
 	Beat FindCourseMaxUsedBeatFast(const ChartCourse& course);
 
+	struct CourseBeatRange
+	{
+		// The duration is exclusive, but an event at or past it still belongs to the chart.
+		Beat DurationEnd;
+		Beat LastUsed;
+
+		bool Contains(Beat beat) const { return beat < DurationEnd || beat <= LastUsed; }
+		Beat End() const { return Max(DurationEnd, LastUsed); }
+	};
+
 	// NOTE: Internal representation of a chart. Can then be imported / exported as .tja (and maybe as the native fumen binary format too eventually?)
 	struct ChartProject
 	{
@@ -568,14 +578,13 @@ namespace PeepoDrumKit
 		{
 			return Max(course.TempoMap.BeatToTime(FindCourseMaxUsedBeatFast(course)), GetCourseDuration(course));
 		}
-		// NOTE: Time duration end is exclusive
-		inline Beat GetUsedBeatDuration(const ChartCourse& course) const
+		inline CourseBeatRange GetUsedBeatRange(const ChartCourse& course) const
 		{
-			return Max(FindCourseMaxUsedBeat(course), GetCourseEndBeat(course));
+			return { GetCourseEndBeat(course), FindCourseMaxUsedBeat(course) };
 		}
-		inline Beat GetUsedBeatDurationFast(const ChartCourse& course) const
+		inline CourseBeatRange GetUsedBeatRangeFast(const ChartCourse& course) const
 		{
-			return Max(FindCourseMaxUsedBeatFast(course), GetCourseEndBeat(course));
+			return { GetCourseEndBeat(course), FindCourseMaxUsedBeatFast(course) };
 		}
 	};
 
