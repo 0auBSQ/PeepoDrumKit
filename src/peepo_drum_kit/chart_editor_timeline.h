@@ -370,7 +370,6 @@ namespace PeepoDrumKit
 				DrawTimelineContent,
 				DrawTimelineContentScrollbarX,
 				DrawTimelineContentScrollbarY;
-			std::function<void()> HideTimelineContentScrollbarY;
 		};
 
 		// NOTE: Must update input *before* drawing so that the scroll positions won't change

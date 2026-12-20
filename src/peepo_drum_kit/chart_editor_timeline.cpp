@@ -300,38 +300,90 @@ namespace PeepoDrumKit
 
 namespace PeepoDrumKit
 {
+	struct TimelineRowLayout
+	{
+		static constexpr TimelineRowType LastPinnedRow = TimelineRowType::Notes_Normal;
+		static constexpr size_t PinnedRowCount = EnumToIndex(LastPinnedRow) + 1;
+
+		// Only the normal branch uses the taller Notes row.
+		explicit TimelineRowLayout(const TimelineCamera& camera)
+			: Camera(camera), RowHeight(GuiScale(TimelineRowHeight) * camera.ZoomCurrent.y),
+			  NotesHeight(GuiScale(TimelineRowHeightNotes) * camera.ZoomCurrent.y) {}
+
+		const TimelineCamera& Camera;
+		f32 RowHeight, NotesHeight;
+		f32 PinnedHeight = (PinnedRowCount - 1) * RowHeight + NotesHeight;
+		f32 ScrollingHeight = (EnumCount<TimelineRowType> - PinnedRowCount) * RowHeight;
+
+		f32 MaxScroll(f32 contentHeight) const
+		{
+			return contentHeight > PinnedHeight ? Max(0.0f, ScrollingHeight - (contentHeight - PinnedHeight)) : 0.0f;
+		}
+
+		// A selection can start in either section and cross the divider while scrolling.
+		vec2 SelectionToWorld(vec2 local) const
+		{
+			vec2 world = Camera.LocalToWorldSpace(local);
+			if (local.y < PinnedHeight)
+				world.y = local.y / Camera.ZoomCurrent.y;
+			return world;
+		}
+
+		vec2 SelectionToLocal(vec2 world) const
+		{
+			vec2 local = Camera.WorldToLocalSpace(world);
+			const f32 y = world.y * Camera.ZoomCurrent.y;
+			local.y = y < PinnedHeight ? y : Max(PinnedHeight, local.y);
+			return local;
+		}
+	};
+
 	// TODO: Maybe use f64 for all timeline units? "dvec2"?
 	struct ForEachRowData
 	{
 		TimelineRowType RowType;
 		f32 LocalY;
 		f32 LocalHeight;
+		f32 ClipTop, ClipBottom;
 		std::string_view Label;
+
+		b8 IsVisible() const { return ClipTop < ClipBottom && LocalY < ClipBottom && LocalY + LocalHeight > ClipTop; }
 	};
 
 	template <typename Func>
-	static void ForEachTimelineRow(ChartTimeline& timeline, Func perRowFunc)
+	static void ForEachTimelineRow(const ChartTimeline& timeline, Func perRowFunc)
 	{
-		f32 localY = -timeline.Camera.PositionCurrent.y;
+		const TimelineRowLayout layout(timeline.Camera);
+		const f32 contentHeight = timeline.Regions.Content.GetHeight();
+		f32 top = 0.0f;
 		for (TimelineRowType rowType = {}; rowType < TimelineRowType::Count; IncrementEnum(rowType))
 		{
-			// HACK: Draw the non default branches smaller for now to waste less space (might wanna rethink all of this...)
-			const b8 isNotesRow =
-				(rowType >= TimelineRowType::NoteBranches_First && rowType <= TimelineRowType::NoteBranches_Last) &&
-				(TimelineRowToBranchType(rowType) == BranchType::Normal);
-
-			const f32 localHeight = GuiScale(isNotesRow ? TimelineRowHeightNotes : TimelineRowHeight) * timeline.Camera.ZoomCurrent.y;
-
-			perRowFunc(ForEachRowData { rowType, localY, localHeight, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
-			localY += localHeight;
+			const b8 pinned = rowType <= TimelineRowLayout::LastPinnedRow;
+			const f32 localY = pinned ? top : top - timeline.Camera.PositionCurrent.y;
+			const f32 height = rowType == TimelineRowType::Notes_Normal ? layout.NotesHeight : layout.RowHeight;
+			const f32 clipTop = pinned ? 0.0f : layout.PinnedHeight;
+			const f32 clipBottom = pinned ? Min(layout.PinnedHeight, contentHeight) : contentHeight;
+			perRowFunc(ForEachRowData { rowType, localY, height, clipTop, clipBottom, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
+			top += height;
 		}
 	}
 
-	static f32 GetTotalTimelineRowsHeight(const ChartTimeline& timeline)
+	template <typename Func>
+	static void DrawVisibleTimelineRows(const ChartTimeline& timeline, const TimelineRegion& region, u32 separatorColor, Func drawRow)
 	{
-		f32 totalHeight = 0.0f;
-		ForEachTimelineRow(*const_cast<ChartTimeline*>(&timeline), [&](const ForEachRowData& it) { totalHeight += it.LocalHeight; });
-		return totalHeight;
+		ForEachTimelineRow(timeline, [&](const ForEachRowData& row)
+		{
+			if (!row.IsVisible())
+				return;
+
+			// Clip ImGui input as well as drawing so sidebar controls can't cover the pinned labels.
+			Gui::PushClipRect(region.TL + vec2(0.0f, row.ClipTop), vec2(region.BR.x, region.TL.y + row.ClipBottom), true);
+			// Keep the divider on the last pixel inside the pinned area.
+			const f32 y = region.TL.y + row.LocalY + row.LocalHeight - (row.RowType == TimelineRowLayout::LastPinnedRow ? 1.0f : 0.0f);
+			Gui::GetWindowDrawList()->AddLine(vec2(region.TL.x, y), vec2(region.BR.x, y), separatorColor);
+			drawRow(row);
+			Gui::PopClipRect();
+		});
 	}
 
 	struct ForEachGridLineData
@@ -668,8 +720,7 @@ namespace PeepoDrumKit
 		// parallax effect
 		const Rect contentRect = timeline.Regions.Content;
 		const f32 drawHeight = contentRect.GetHeight();
-		const f32 rowsHeight = GetTotalTimelineRowsHeight(timeline);
-		const f32 scrollYRange = std::max(0.0f, rowsHeight - drawHeight);
+		const f32 scrollYRange = TimelineRowLayout(timeline.Camera).MaxScroll(drawHeight);
 		const f32 shiftAmount = std::min(drawHeight / 4, scrollYRange / 4);
 		f32 drawOffsetY = (drawHeight - drawHeight) / 2;
 		if (scrollYRange > 0)
@@ -1204,13 +1255,20 @@ namespace PeepoDrumKit
 		const f32 sidebarHeight = GuiScale(contentAndSidebarHeaderHeight);
 
 		const f32 scrollbarXHeight = Gui::GetStyle().ScrollbarSize * 3.0f;
-		const f32 scrollbarYWidth = Gui::GetStyle().ScrollbarSize;
 		Regions.Window.Rect() = Rect::FromTLSize(Gui::GetCursorScreenPos(), Gui::GetContentRegionAvail());
+		const TimelineRowLayout layout(Camera);
+		const f32 contentHeight = Max(0.0f, Regions.Window.GetHeight() - sidebarHeight - scrollbarXHeight);
+		const f32 maxScroll = layout.MaxScroll(contentHeight);
+		const f32 scrollbarYWidth = maxScroll > 0.0f ? Gui::GetStyle().ScrollbarSize : 0.0f;
+		Camera.PositionTarget.y = Clamp(Camera.PositionTarget.y, 0.0f, maxScroll);
+		Camera.PositionCurrent.y = Clamp(Camera.PositionCurrent.y, 0.0f, maxScroll);
+		Camera.PositionCurrentScrollBar.y = Clamp(Camera.PositionCurrentScrollBar.y, 0.0f, maxScroll);
+
 		Regions.SidebarHeader.Rect() = Rect::FromTLSize(Regions.Window.TL, vec2(sidebarWidth, sidebarHeight));
 		Regions.Sidebar.Rect() = Rect::FromTLSize(Regions.SidebarHeader.GetBL(), vec2(sidebarWidth, Regions.Window.GetHeight() - sidebarHeight));
 		Regions.ContentHeader.Rect() = Rect(Regions.SidebarHeader.GetTR(), vec2(Regions.Window.BR.x, Regions.SidebarHeader.BR.y));
-		Regions.Content.Rect() = Rect::FromTLSize(Regions.ContentHeader.GetBL(), Max(vec2(0.0f), vec2(Regions.Window.GetWidth() - sidebarWidth - scrollbarYWidth, Regions.Window.GetHeight() - sidebarHeight - scrollbarXHeight)));
-		Regions.ContentScrollbarY.Rect() = Rect::FromTLSize(Regions.Content.GetTR(), vec2(scrollbarYWidth, Regions.Content.GetHeight()));
+		Regions.Content.Rect() = Rect::FromTLSize(Regions.ContentHeader.GetBL(), vec2(Max(0.0f, Regions.ContentHeader.GetWidth() - scrollbarYWidth), contentHeight));
+		Regions.ContentScrollbarY.Rect() = Rect(Regions.Content.GetTR() + vec2(0.0f, Min(layout.PinnedHeight, contentHeight)), Regions.Content.BR + vec2(scrollbarYWidth, 0.0f));
 		Regions.ContentScrollbarX.Rect() = Rect::FromTLSize(Regions.Content.GetBL(), vec2(Regions.ContentHeader.GetWidth(), scrollbarXHeight));
 
 		auto timelineRegionBegin = [](const Rect region, cstr name, b8 padding = false)
@@ -1262,12 +1320,10 @@ namespace PeepoDrumKit
 			});
 
 			drawers.DrawTimelineContentScrollbarX = makeDrawer(Regions.ContentScrollbarX, "TimelineContentScrollbarX", [] {});
-			drawers.DrawTimelineContentScrollbarY = makeDrawer(Regions.ContentScrollbarY, "TimelineContentScrollbarY", [] {});
-
-			drawers.HideTimelineContentScrollbarY = [&]() {
-				Regions.Content.Rect() = Rect::FromTLSize(Regions.ContentHeader.GetBL(), Max(vec2(0.0f), vec2(Regions.Window.GetWidth() - sidebarWidth, Regions.Window.GetHeight() - sidebarHeight - scrollbarXHeight)));
-				Regions.ContentScrollbarY.Rect() = Rect::FromTLSize(Regions.Content.GetTR(), vec2(0, Regions.Content.GetHeight()));
-			};
+			if (scrollbarYWidth > 0.0f)
+				drawers.DrawTimelineContentScrollbarY = makeDrawer(Regions.ContentScrollbarY, "TimelineContentScrollbarY", [] {});
+			else
+				Regions.ContentScrollbarY.IsHovered = Regions.ContentScrollbarY.IsFocused = false;
 
 			DrawAllAtEndOfFrame(context, drawers);
 		}
@@ -2631,8 +2687,12 @@ namespace PeepoDrumKit
 
 				if (selectedItemCount > 0 && Regions.Content.IsHovered && SelectedItemDrag.ActiveTarget == EDragTarget::None)
 				{
+					const f32 mouseY = ScreenToLocalSpace(MousePosThisFrame).y;
 					ForEachTimelineRow(*this, [&](const ForEachRowData& rowIt)
 					{
+						if (!rowIt.IsVisible() || mouseY < rowIt.ClipTop || mouseY >= rowIt.ClipBottom)
+							return;
+
 						const GenericList list = TimelineRowToGenericList(rowIt.RowType);
 						const b8 isNotesRow = IsNotesList(list);
 
@@ -3344,16 +3404,17 @@ namespace PeepoDrumKit
 
 		// NOTE: Mouse selection box
 		{
+			const TimelineRowLayout layout(Camera);
 			if (Regions.Content.IsHovered && Gui::IsMouseClicked(ImGuiMouseButton_Right))
 			{
 				BoxSelection.IsActive = true;
 				BoxSelection.Action = GetBoxSelectionAction(Gui::GetIO());
 				ItemOwnKeysForBoxSelectionAction(Gui::GetIO());
-				BoxSelection.WorldSpaceRect.TL = BoxSelection.WorldSpaceRect.BR = Camera.LocalToWorldSpace(ScreenToLocalSpace(Gui::GetMousePos()));
+				BoxSelection.WorldSpaceRect.TL = BoxSelection.WorldSpaceRect.BR = layout.SelectionToWorld(ScreenToLocalSpace(Gui::GetMousePos()));
 			}
 			else if (BoxSelection.IsActive && Gui::IsMouseDown(ImGuiMouseButton_Right))
 			{
-				BoxSelection.WorldSpaceRect.BR = Camera.LocalToWorldSpace(ScreenToLocalSpace(Gui::GetMousePos()));
+				BoxSelection.WorldSpaceRect.BR = layout.SelectionToWorld(ScreenToLocalSpace(Gui::GetMousePos()));
 				BoxSelection.Action = GetBoxSelectionAction(Gui::GetIO());
 				ItemOwnKeysForBoxSelectionAction(Gui::GetIO());
 			}
@@ -3367,11 +3428,13 @@ namespace PeepoDrumKit
 					ItemOwnKeysForBoxSelectionAction(Gui::GetIO());
 
 					static constexpr f32 minBoxSizeThreshold = 4.0f;
-					const Rect screenSpaceRect = Rect(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.TL), Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.BR));
-					if (Absolute(screenSpaceRect.GetWidth()) >= minBoxSizeThreshold && Absolute(screenSpaceRect.GetHeight()) >= minBoxSizeThreshold)
+					Rect selection(layout.SelectionToLocal(BoxSelection.WorldSpaceRect.GetMin()), layout.SelectionToLocal(BoxSelection.WorldSpaceRect.GetMax()));
+					// Keep the original anchor when a drag within the lower rows auto-scrolls past it.
+					const b8 scrollingOnly = selection.TL.y >= layout.PinnedHeight;
+					if (scrollingOnly)
+						selection.TL.y = Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.GetMin()).y;
+					if (selection.GetWidth() >= minBoxSizeThreshold && selection.GetHeight() >= minBoxSizeThreshold)
 					{
-						const vec2 screenSelectionMin = LocalToScreenSpace(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.GetMin()));
-						const vec2 screenSelectionMax = LocalToScreenSpace(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.GetMax()));
 						const Time selectionTimeMin = Camera.WorldSpaceXToTime(BoxSelection.WorldSpaceRect.GetMin().x);
 						const Time selectionTimeMax = Camera.WorldSpaceXToTime(BoxSelection.WorldSpaceRect.GetMax().x);
 						const Beat selectionBeatMin = context.TimeToBeat(selectionTimeMin);
@@ -3389,9 +3452,13 @@ namespace PeepoDrumKit
 								YIntersectionTest::FullRow
 								: YIntersectionTest::Center;
 
-							const Rect screenRowRect = Rect(LocalToScreenSpace(vec2(0.0f, rowIt.LocalY)), LocalToScreenSpace(vec2(Regions.Content.GetWidth(), rowIt.LocalY + rowIt.LocalHeight)));
-							const f32 screenMinY = (yIntersectionTest == YIntersectionTest::Center) ? screenRowRect.GetCenter().y : screenRowRect.TL.y;
-							const f32 screenMaxY = (yIntersectionTest == YIntersectionTest::Center) ? screenRowRect.GetCenter().y : screenRowRect.BR.y;
+							const f32 top = scrollingOnly ? selection.TL.y : Max(selection.TL.y, rowIt.ClipTop);
+							const f32 bottom = scrollingOnly ? selection.BR.y : Min(selection.BR.y, rowIt.ClipBottom);
+							const f32 center = rowIt.LocalY + rowIt.LocalHeight * 0.5f;
+							const b8 inSection = !scrollingOnly || rowIt.RowType > TimelineRowLayout::LastPinnedRow;
+							const b8 isYInsideSelectionBox = inSection && top < bottom && (yIntersectionTest == YIntersectionTest::Center
+								? (top <= center && center <= bottom)
+								: (rowIt.LocalY < bottom && rowIt.LocalY + rowIt.LocalHeight > top));
 
 							for (size_t i = 0; i < GetGenericListCount(*context.ChartSelectedCourse, list); i++)
 							{
@@ -3417,7 +3484,7 @@ namespace PeepoDrumKit
 									isXInsideSelectionBox = (((beatMin <= selectionBeatMax) && (beatMax >= selectionBeatMin))
 										&& (!(xIntersectionTest == XIntersectionTest::Tips) || (beatMin >= selectionBeatMin) || (beatMax <= selectionBeatMax)));
 								}
-								const b8 isInsideSelectionBox = isXInsideSelectionBox && (screenMinY <= screenSelectionMax.y) && (screenMaxY >= screenSelectionMin.y);
+								const b8 isInsideSelectionBox = isXInsideSelectionBox && isYInsideSelectionBox;
 
 								switch (BoxSelection.Action)
 								{
@@ -3464,7 +3531,7 @@ namespace PeepoDrumKit
 		}
 
 		// restrict vertical scroll range
-		Camera.PositionTarget.y = std::max(0.0f, std::min(Camera.PositionTarget.y, GetTotalTimelineRowsHeight(*this) - Regions.Content.GetHeight()));
+		Camera.PositionTarget.y = Clamp(Camera.PositionTarget.y, 0.0f, TimelineRowLayout(Camera).MaxScroll(Regions.Content.GetHeight()));
 	}
 
 	void ChartTimeline::UpdateAllAnimationsAfterUserInput(ChartContext& context)
@@ -3588,26 +3655,20 @@ namespace PeepoDrumKit
 		DrawListSidebarHeader->PushClipRect(Regions.SidebarHeader.TL, Regions.SidebarHeader.BR);
 
 		// draw first to update scroll position
-		drawers.DrawTimelineContentScrollbarY([&](ImDrawList* drawList)
+		if (drawers.DrawTimelineContentScrollbarY)
 		{
-			const f32 localSpaceVisibleHeight = Regions.Content.GetHeight();
-			const f32 localSpaceRowHeight = GetTotalTimelineRowsHeight(*this);
-
-			if (localSpaceRowHeight <= localSpaceVisibleHeight) { // can hide scrollbar
-				drawers.HideTimelineContentScrollbarY();
-				return;
-			}
-
-			// BUG: Scrollbar should still be interactable while box selecting
-			ImS64 inOutScrollValue = static_cast<ImS64>(Camera.PositionCurrentScrollBar.y);
-			const ImS64 inSizeAvail = static_cast<ImS64>(localSpaceVisibleHeight);
-			const ImS64 inContentSize = static_cast<ImS64>(localSpaceRowHeight);
-			if (Gui::ScrollbarEx(ImRect(Regions.ContentScrollbarY.TL, Regions.ContentScrollbarY.BR), Gui::GetID("ContentScrollbarY"), ImGuiAxis_Y,
-				&inOutScrollValue, inSizeAvail, inContentSize, ImDrawFlags_RoundCornersNone))
+			drawers.DrawTimelineContentScrollbarY([&](ImDrawList* drawList)
 			{
-				Camera.PositionCurrentScrollBar.y = Camera.PositionTarget.y = static_cast<f32>(inOutScrollValue);
-			}
-		});
+				ImS64 inOutScrollValue = static_cast<ImS64>(Camera.PositionCurrentScrollBar.y);
+				const ImS64 inSizeAvail = static_cast<ImS64>(Regions.ContentScrollbarY.GetHeight());
+				const ImS64 inContentSize = static_cast<ImS64>(TimelineRowLayout(Camera).ScrollingHeight);
+				if (Gui::ScrollbarEx(ImRect(Regions.ContentScrollbarY.TL, Regions.ContentScrollbarY.BR), Gui::GetID("ContentScrollbarY"), ImGuiAxis_Y,
+					&inOutScrollValue, inSizeAvail, inContentSize, ImDrawFlags_RoundCornersNone))
+				{
+					Camera.PositionCurrentScrollBar.y = Camera.PositionTarget.y = static_cast<f32>(inOutScrollValue);
+				}
+			});
+		}
 
 		drawers.DrawTimelineContentScrollbarX([&](ImDrawList* drawList)
 		{
@@ -3685,17 +3746,11 @@ namespace PeepoDrumKit
 				DrawListSidebar->ChannelsSplit(2); // 0: background, 1: interactable objects and forground
 				DrawListSidebar->ChannelsSetCurrent(1);
 				// NOTE: Row label text
-				ForEachTimelineRow(*this, [&](const ForEachRowData& rowIt)
+				DrawVisibleTimelineRows(*this, Regions.Sidebar, Gui::GetColorU32(ImGuiCol_Separator, 0.35f), [&](const ForEachRowData& rowIt)
 				{
-					const Rect sidebarScreenSpace = {
-						LocalToScreenSpace_Sidebar(vec2(0.0f, rowIt.LocalY)),
-						LocalToScreenSpace_Sidebar(vec2(Regions.Sidebar.GetWidth(), rowIt.LocalY + rowIt.LocalHeight)),
-					};
-
-					DrawListSidebar->AddLine(sidebarScreenSpace.GetBL(), sidebarScreenSpace.BR, Gui::GetColorU32(ImGuiCol_Separator, 0.35f));
-
+					const vec2 rowTopLeft = LocalToScreenSpace_Sidebar(vec2(0.0f, rowIt.LocalY));
 					const f32 textHeight = Gui::GetFontSize();
-					const vec2 screenSpaceTextPosition = sidebarScreenSpace.TL + vec2((Gui::GetStyle().FramePadding.x * 2.0f), Floor((rowIt.LocalHeight * 0.5f) - (textHeight * 0.5f)));
+					const vec2 screenSpaceTextPosition = rowTopLeft + vec2((Gui::GetStyle().FramePadding.x * 2.0f), Floor((rowIt.LocalHeight * 0.5f) - (textHeight * 0.5f)));
 
 					// HACK: Use TextDisable for now to make it clear that these aren't really implemented yet
 					const b8 isThisRowImplemented = !(rowIt.RowType == TimelineRowType::Notes_Expert || rowIt.RowType == TimelineRowType::Notes_Master);
@@ -3714,7 +3769,7 @@ namespace PeepoDrumKit
 						{
 							Gui::SameLine();
 							vec2 padding = Gui::GetStyle().FramePadding;
-							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, sidebarScreenSpace.TL.y + padding.y });
+							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + padding.y });
 							Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
 							Gui::ComboEnum("##ScrollSpeedViewType", &context.Chart.ScrollSpeedViewType, strScrollSpeedViewType);
 
@@ -3725,7 +3780,7 @@ namespace PeepoDrumKit
 						{
 							Gui::SameLine();
 							vec2 padding = Gui::GetStyle().FramePadding;
-							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, sidebarScreenSpace.TL.y + padding.y });
+							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + padding.y });
 							Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
 							Gui::ComboEnum("##ScrollDistance4BeatsType", &context.Chart.ScrollDistance4BeatsType, strScrollDistanceViewType);
 
@@ -3746,12 +3801,8 @@ namespace PeepoDrumKit
 				const DrawTimelineContentItemRowParam rowParam = { *this, context, DrawListContent, GetMinMaxVisibleTime(visibleTimeOverdraw), isPlayback, cursorTime, cursorBeatOnPlaybackStart };
 				DrawListContent->ChannelsSplit(2); // 0: background, 1: interactable objects and forground
 				DrawListContent->ChannelsSetCurrent(1);
-				// NOTE: Row separator line
-				ForEachTimelineRow(*this, [&](const ForEachRowData& rowIt)
+				DrawVisibleTimelineRows(*this, Regions.Content, TimelineHorizontalRowLineColor, [&](const ForEachRowData& rowIt)
 				{
-					const vec2 screenSpaceBL = LocalToScreenSpace(vec2(0.0f, rowIt.LocalY + rowIt.LocalHeight));
-					DrawListContent->AddLine(screenSpaceBL, screenSpaceBL + vec2(Regions.Content.GetWidth(), 0.0f), TimelineHorizontalRowLineColor);
-
 					// NOTE: Row items
 					switch (rowIt.RowType)
 					{
@@ -4037,18 +4088,18 @@ namespace PeepoDrumKit
 		{
 			DrawListContent->ChannelsSetCurrent(1);
 
-			f32 localYMax = std::max(Regions.Content.GetHeight(), GetTotalTimelineRowsHeight(*this));
-			auto clampVisibleLocalSpace = [&](vec2 localSpace) // keep top and bottom outlines within the world space
+			const TimelineRowLayout layout(Camera);
+			auto selectionPoint = [&](vec2 world)
 			{
-				return vec2(localSpace.x, std::max(1.0f, std::min(localSpace.y + Camera.PositionCurrent.y, (localYMax - 1.0f))) - Camera.PositionCurrent.y);
+				vec2 local = layout.SelectionToLocal(world);
+				local.y = Clamp(local.y, 1.0f, Max(1.0f, Regions.Content.GetHeight() - 1.0f));
+				return LocalToScreenSpace(local);
 			};
 
-			DrawListContent->AddRectFilled(
-				LocalToScreenSpace(clampVisibleLocalSpace(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.TL))),
-				LocalToScreenSpace(clampVisibleLocalSpace(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.BR))), TimelineBoxSelectionBackgroundColor);
-			DrawListContent->AddRect(
-				LocalToScreenSpace(clampVisibleLocalSpace(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.TL))),
-				LocalToScreenSpace(clampVisibleLocalSpace(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.BR))), TimelineBoxSelectionBorderColor);
+			const vec2 start = selectionPoint(BoxSelection.WorldSpaceRect.TL);
+			const vec2 end = selectionPoint(BoxSelection.WorldSpaceRect.BR);
+			DrawListContent->AddRectFilled(Min(start, end), Max(start, end), TimelineBoxSelectionBackgroundColor);
+			DrawListContent->AddRect(Min(start, end), Max(start, end), TimelineBoxSelectionBorderColor);
 
 			if (BoxSelection.Action != BoxSelectionAction::Clear)
 			{
@@ -4056,7 +4107,7 @@ namespace PeepoDrumKit
 				const f32 linePadding = GuiScale(TimelineBoxSelectionLinePadding);
 				const f32 lineThickness = ClampBot(Round(TimelineBoxSelectionLineThickness * GuiScaleFactorCurrent / 2.0f) * 2.0f, TimelineBoxSelectionLineThickness);
 
-				const vec2 center = LocalToScreenSpace(Camera.WorldToLocalSpace(BoxSelection.WorldSpaceRect.TL));
+				const vec2 center = start;
 				DrawListContent->AddCircleFilled(center, radius, TimelineBoxSelectionFillColor);
 				DrawListContent->AddCircle(center, radius, TimelineBoxSelectionBorderColor);
 				{
