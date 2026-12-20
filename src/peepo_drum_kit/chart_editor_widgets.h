@@ -246,7 +246,7 @@ namespace PeepoDrumKit
 				case (ScrollMethod::BMSCROLL):
 				{
 					auto noteHBScrollBeatTick = accelerationStructure.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(noteBeat, noteTime);
-					Complex posComplex = readaptedScrollSpeed * (noteHBScrollBeatTick - cursorHBScrollBeatTick) * (pxWorldPer4Beats / 4);
+					Complex posComplex = (readaptedScrollSpeed * noteHBScrollBeatTick - readaptedScrollSpeed * cursorHBScrollBeatTick) * (pxWorldPer4Beats / 4);
 					return GetScrollPosToView(scrollPosViewType)(posComplex);
 				}
 				case (ScrollMethod::NMSCROLL):
