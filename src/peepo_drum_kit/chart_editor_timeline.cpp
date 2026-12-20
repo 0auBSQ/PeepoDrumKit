@@ -1188,6 +1188,11 @@ namespace PeepoDrumKit
 	{
 		UpdateInputAtStartOfFrame(context, hasGamePreviewFocus);
 		UpdateAllAnimationsAfterUserInput(context);
+		if (QuantizeConflictTimeRemaining > 0.0f)
+		{
+			Gui::SetTooltip("%s", UI_Str("INFO_QUANTIZE_CONFLICT"));
+			QuantizeConflictTimeRemaining -= Gui::DeltaTime();
+		}
 
 #if PEEPO_DEBUG // DEBUG: Submit empty window first for more natural tab order sorting
 		if (Gui::Begin(UI_WindowName("TAB_TIMELINE_DEBUG"))) { DrawTimelineDebugWindowContent(*this, context); } Gui::End();
@@ -1750,7 +1755,7 @@ namespace PeepoDrumKit
 		std::array ratioBeatAbs = { abs(ratioBeat[0]), abs(ratioBeat[1]) };
 		if (byTempo || keepTimePos)
 			ratioBeat = ratioBeatAbs; // reverse scroll instead
-		b8 reverseBeat = !(byTempo || keepTimePos) && (ratioBeat[0] / ratioBeat[1] < 0); // flip the selected region
+		b8 reverseBeat = !(byTempo || keepTimePos) && Sign(ratioBeat[0]) * Sign(ratioBeat[1]) < 0;
 		return { byTempo, keepTimePos, keepItemDur, keepEventValue, quantizeItem, ratioBeat, ratioBeatAbs, reverseBeat };
 	}
 
@@ -1768,9 +1773,8 @@ namespace PeepoDrumKit
 			changed = true;
 		}
 		for (auto member : { GenericMember::Time_AppearanceOffset, GenericMember::Time_MovementOffset }) {
-			if (Time v; !r.keepTimePos && !r.keepEventValue && TryGet(item, member, v) && v != Time::Zero()) {
-				if (std::isfinite(v.Seconds))
-					TrySet(item, member, v * abs(ratioParam[0] / ratioParam[1]));
+			if (Time v; !r.keepTimePos && !r.keepEventValue && TryGet(item, member, v) && v != Time::Zero() && std::isfinite(v.Seconds)) {
+				TrySet(item, member, v * std::abs(static_cast<f64>(ratioParam[0]) / ratioParam[1]));
 				changed = true;
 			}
 		}
@@ -1996,9 +2000,75 @@ namespace PeepoDrumKit
 		return res;
 	}
 
+	// Check the final positions before the undo command can merge duplicate beats or replace an existing item.
+	static b8 HasQuantizeConflict(const ChartCourse& course, const std::vector<GenericListStructWithType>& removed,
+		const std::vector<GenericListStructWithType>& added)
+	{
+		struct Row
+		{
+			std::set<Beat> Removed;
+			std::map<Beat, Beat> Destinations;
+
+			b8 Overlaps(Beat start, Beat end, b8 includeTail) const
+			{
+				const auto next = Destinations.lower_bound(start);
+				if (next != Destinations.end() && (start == next->first || end > next->first || (includeTail && end == next->first)))
+					return true;
+				if (next == Destinations.begin())
+					return false;
+				const Beat previousEnd = std::prev(next)->second;
+				return includeTail ? previousEnd >= start : previousEnd > start;
+			}
+		};
+
+		Row rows[EnumCount<GenericList>];
+		for (const auto& item : removed)
+			rows[EnumToIndex(item.List)].Removed.insert(GetBeat(item));
+
+		// Proposed destinations must be disjoint even when both items are selected.
+		for (const auto& item : added)
+		{
+			auto& row = rows[EnumToIndex(item.List)];
+			const Beat start = GetBeat(item), end = start + GetBeatDuration(item);
+			if (row.Overlaps(start, end, ListIsStartAfterLastEndRequired(item.List)))
+				return true;
+			row.Destinations.emplace(start, end);
+		}
+
+		// Ignore the original positions being vacated, including items moved by a range transform.
+		b8 conflict = false;
+		ApplyForEachGenericList([&](GenericList list, const auto& items)
+		{
+			const auto& row = rows[EnumToIndex(list)];
+			if (conflict || row.Destinations.empty())
+				return;
+			for (const auto& item : items)
+			{
+				const Beat start = GetBeat(item);
+				if (!row.Removed.count(start) && row.Overlaps(start, start + GetBeatDuration(item), ListIsStartAfterLastEndRequired(list)))
+				{
+					conflict = true;
+					break;
+				}
+			}
+		}, course);
+		return conflict;
+	}
+
 	void ChartTimeline::ExecuteTransformAction(ChartContext& context, TransformAction action, const TransformActionParam& param)
 	{
 		ChartCourse& course = *context.ChartSelectedCourse;
+		auto canApplyTransform = [&](const ScaleChartItemRatios& ratios, const auto& removed, const auto& added)
+		{
+			if (ratios.quantizeItem && HasQuantizeConflict(course, removed, added))
+			{
+				QuantizeConflictTimeRemaining = 2.5f;
+				return false;
+			}
+			QuantizeConflictTimeRemaining = 0.0f;
+			for (const auto& it : added) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type); break; }
+			return true;
+		};
 		switch (action)
 		{
 		default: { assert(false); } break;
@@ -2144,11 +2214,8 @@ namespace PeepoDrumKit
 					itemToAdd.Value.POD.Note.ClickAnimationTimeRemaining = itemToAdd.Value.POD.Note.ClickAnimationTimeDuration = NoteHitAnimationDuration;
 			});
 
-			// BUG: Resolve item duration intersections (only *add* notes if they don't interect another non-selected long item (?))
 			if (!itemsToRemove.empty() || !itemsToAdd.empty())
 			{
-				for (auto& it : itemsToAdd) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type); break; }
-
 				if (minBeatBefore != minBeatAfter) { // realign region to originally earliest item
 					for (auto& it : itemsToAdd)
 						SetBeat(GetBeat(it) + minBeatBefore - minBeatAfter, it);
@@ -2156,6 +2223,8 @@ namespace PeepoDrumKit
 				for (auto& idx : idxItemsToAlignToStart)
 					SetBeat(minBeatBefore, itemsToAdd[idx]);
 
+				if (!canApplyTransform(r, itemsToRemove, itemsToAdd))
+					return;
 				if (r.reverseBeat)
 					context.Undo.Execute<Commands::RemoveThenAddMultipleGenericItems_ReverseItems>(&course, std::move(itemsToRemove), std::move(itemsToAdd));
 				else if (r.ratioBeat[0] < r.ratioBeat[1])
@@ -2346,11 +2415,8 @@ namespace PeepoDrumKit
 				}
 			});
 
-			// BUG: Resolve item duration intersections (only *add* notes if they don't interect another non-selected long item (?))
 			if (!itemsToRemove.empty() || !itemsToAdd.empty())
 			{
-				for (auto& it : itemsToAdd) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type); break; }
-
 				if (firstBeat != minBeatAfter) { // realign region to earliest item
 					maxBeatAfter += firstBeat - minBeatAfter;
 					minBeatAfter = firstBeat;
@@ -2371,6 +2437,8 @@ namespace PeepoDrumKit
 					}
 				}
 
+				if (!canApplyTransform(r, itemsToRemove, itemsToAdd))
+					return;
 				std::pair selectedRange = { &context.RangeSelection.Start, &context.RangeSelection.End };
 				std::pair newRange = { minBeatAfter, maxBeatAfter };
 
@@ -2386,6 +2454,61 @@ namespace PeepoDrumKit
 			}
 		} break;
 		}
+	}
+
+	void ChartTimeline::DrawGridBarDivision(f32 width)
+	{
+		// Keep typed digits separate until Enter or focus loss so Escape restores the original value.
+		constexpr cstr label = "##GridBarDivision";
+		if (!Gui::TempInputIsActive(Gui::GetID(label)))
+			GridDivisionInput = CurrentGridBarDivision;
+
+		Gui::SetNextItemWidth(width);
+		const b8 unsupported = !IsTimeSignatureSupported({ 1, CurrentGridBarDivision });
+		if (unsupported)
+			Gui::PushStyleColor(ImGuiCol_Text, TimelineItemTextColorWarning);
+		const b8 edited = Gui::DragInt(label, &GridDivisionInput, 0.25f, 1, MaxGridBarDivision, "1 / %d");
+		Gui::PopStyleColor(unsupported);
+		if (Gui::IsItemBeingEditedAsText())
+		{
+			Regions.Window.IsFocused = false;
+			if (!IsValidGridBarDivision(GridDivisionInput))
+				Gui::SetTooltip("Enter a grid division between 1 and %d.", MaxGridBarDivision);
+		}
+		else
+		{
+			if ((edited || Gui::IsItemDeactivatedAfterEdit()) && IsValidGridBarDivision(GridDivisionInput))
+				CurrentGridBarDivision = GridDivisionInput;
+			if (Gui::IsItemHovered() || Gui::IsItemActive())
+				Gui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+		}
+	}
+
+	void ChartTimeline::StepGridBarDivision(const std::vector<i32>& divisions, i32 step, b8 increase)
+	{
+		if (!IsValidGridBarDivision(step))
+			return;
+
+		// Custom presets can be empty, unsorted, or contain unrepresentable divisions.
+		i32 next = 0, last = 0;
+		for (i32 division : divisions)
+		{
+			if (!IsValidGridBarDivision(division))
+				continue;
+			last = Max(last, division);
+			if (increase ? (division > CurrentGridBarDivision && (next == 0 || division < next))
+			             : (division < CurrentGridBarDivision && division > next))
+				next = division;
+		}
+
+		// Beyond the preset list, anchor the shortcut increments to the last valid entry.
+		if (increase && CurrentGridBarDivision >= last)
+			next = last + ((CurrentGridBarDivision - last) / step + 1) * step;
+		else if (!increase && CurrentGridBarDivision > last)
+			next = Max(1, last + (CurrentGridBarDivision - last - 1) / step * step);
+
+		if (IsValidGridBarDivision(next))
+			CurrentGridBarDivision = next;
 	}
 
 	void ChartTimeline::UpdateInputAtStartOfFrame(ChartContext& context, b8 hasGamePreviewFocus)
@@ -2929,28 +3052,11 @@ namespace PeepoDrumKit
 					: *Settings.General.TimelineSkipOddGridDivisions ? Settings.General.GridBarDivisions.Value
 					: Settings.General.GridBarDivisionsPrecise.Value;
 				const i32 step = io.KeyAlt ? 1 : io.KeyShift ? 12 : 4;
-				i32 last = divisions.empty() ? 0 : divisions.back();
-				if (increaseGrid) {
-					if (CurrentGridBarDivision >= last) {
-						CurrentGridBarDivision = last + step * (std::floor((CurrentGridBarDivision - last) / step) + 1);
-					} else {
-						auto itLower = std::upper_bound(std::begin(divisions), std::end(divisions), CurrentGridBarDivision);
-						i32 idxLower = (itLower == std::end(divisions)) ? std::size(divisions) : ArrayItToIndexI32(&*itLower, divisions.data());
-						CurrentGridBarDivision = divisions[Clamp(idxLower, 0, i32( std::size(divisions) ) - 1)];
-						Gui::SetKeyOwner(ImGuiKey_ModAlt, Gui::GetItemID());
-						Gui::SetKeyOwner(ImGuiKey_ModShift, Gui::GetItemID());
-					}
-				}
-				if (decreaseGrid) {
-					if (CurrentGridBarDivision - step >= last) {
-						CurrentGridBarDivision = last + step * (std::ceil((CurrentGridBarDivision - last) / step) - 1);
-					} else {
-						auto itUpper = std::lower_bound(std::begin(divisions), std::end(divisions), CurrentGridBarDivision);
-						i32 idxUpper = (itUpper == std::end(divisions)) ? std::size(divisions) : ArrayItToIndexI32(&*itUpper, divisions.data());
-						CurrentGridBarDivision = divisions[Clamp(idxUpper - 1, 0, i32( std::size(divisions) ) - 1)];
-						Gui::SetKeyOwner(ImGuiKey_ModAlt, Gui::GetItemID());
-						Gui::SetKeyOwner(ImGuiKey_ModShift, Gui::GetItemID());
-					}
+				if (increaseGrid || decreaseGrid)
+				{
+					StepGridBarDivision(divisions, step, increaseGrid);
+					Gui::SetKeyOwner(ImGuiKey_ModAlt, Gui::GetItemID());
+					Gui::SetKeyOwner(ImGuiKey_ModShift, Gui::GetItemID());
 				}
 			}
 			if (hasTimelineOrGamePreviewFocus)
@@ -3455,20 +3561,7 @@ namespace PeepoDrumKit
 					Gui::PopStyleColor(isStop);
 				}
 				Gui::SameLine(0.0f, 0.0f);
-				{
-					static i32 div = CurrentGridBarDivision;
-					Gui::SetNextItemWidth(perButtonSize.x);
-					b8 isDivUnsupported = !IsTimeSignatureSupported({ 1, div });
-					if (isDivUnsupported)
-						Gui::PushStyleColor(ImGuiCol_Text, TimelineItemTextColorWarning);
-					if (div = CurrentGridBarDivision; Gui::DragInt("##GridBarDivision", &div, 0.25, 1, INT32_MAX, "1 / %d") && div != 0)
-						div = CurrentGridBarDivision = std::abs(div);
-					if (Gui::IsItemActiveAsInputText())
-						Regions.Window.IsFocused = false; // prevent triggering hotkeys
-					else if (Gui::IsItemHovered() || Gui::IsItemActive())
-						Gui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-					Gui::PopStyleColor(isDivUnsupported);
-				}
+				DrawGridBarDivision(perButtonSize.x);
 				Gui::PopStyleVar();
 			}
 			Gui::PopStyleColor(3);

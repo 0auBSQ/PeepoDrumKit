@@ -87,6 +87,25 @@ namespace PeepoDrumKit
 		Beat GetUsedBeatDurationFast(const ChartCourse& course) const { return Chart.GetUsedBeatDurationFast(course); }
 
 		void ResetChartsCompared() { ChartsCompared = { { ChartSelectedCourse, { ChartSelectedBranch } } }; CompareMode = false; }
+		void ReplaceChart(ChartProject&& chart, std::string filePath)
+		{
+			// Read the old tempo map and song offset before releasing the courses that own them.
+			const Time cursorTime = ChartSelectedCourse ? GetCursorTime() : Time::Zero();
+			Undo.ClearAll();
+			RangeSelection = {};
+			ChartsCompared.clear();
+			ChartSelectedCourse = nullptr;
+
+			Chart = std::move(chart);
+			ChartFilePath = std::move(filePath);
+			if (Chart.Courses.empty())
+				Chart.Courses.emplace_back(std::make_unique<ChartCourse>());
+			ChartSelectedCourse = Chart.Courses.front().get();
+			ChartSelectedBranch = BranchType::Normal;
+			ResetChartsCompared();
+			SetCursorTime(cursorTime);
+		}
+
 		b8 IsChartCompared(const ChartCourse* course, BranchType branch) const
 		{
 			auto it = ChartsCompared.find(course);

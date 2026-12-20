@@ -61,8 +61,7 @@ namespace PeepoDrumKit
 		context.SongVoice = Audio::Engine.AddVoice(Audio::SourceHandle::Invalid, "ChartEditor SongVoice", false, 1.0f, 0, true);
 		context.SfxVoicePool.StartAsyncLoadingAndAddVoices();
 
-		context.ResetChartsCompared();
-		context.SetSelectedChart(context.Chart.Courses.emplace_back(std::make_unique<ChartCourse>()).get(), BranchType::Normal);
+		context.ReplaceChart({}, {});
 		SetChartDefaultSettingsAndCourses(context.Chart);
 
 		GlobalLastSetRequestExclusiveDeviceAccessAudioSetting = *Settings.Audio.RequestExclusiveDeviceAccess;
@@ -1128,15 +1127,7 @@ namespace PeepoDrumKit
 							ChartProject convertedChart {};
 							CreateChartProjectFromTJA(tjaTestWindow.LoadedTJAFile.Parsed, convertedChart);
 							createBackupOfOriginalTJABeforeOverwriteSave = false;
-							context.Chart = std::move(convertedChart);
-							context.ChartFilePath = tjaTestWindow.LoadedTJAFile.FilePath;
-							context.ResetChartsCompared();
-							context.SetSelectedChart(
-								context.Chart.Courses.empty() ?
-									context.Chart.Courses.emplace_back(std::make_unique<ChartCourse>()).get()
-									: context.Chart.Courses.front().get(),
-								BranchType::Normal);
-							context.Undo.ClearAll();
+							context.ReplaceChart(std::move(convertedChart), tjaTestWindow.LoadedTJAFile.FilePath);
 						});
 					}
 				}
@@ -1399,19 +1390,11 @@ namespace PeepoDrumKit
 		InternalUpdateAsyncLoading();
 
 		createBackupOfOriginalTJABeforeOverwriteSave = false;
-		context.Chart = {};
-		context.ChartFilePath.clear();
-		context.ResetChartsCompared();
-		context.SetSelectedChart(
-			context.Chart.Courses.empty() ?
-				context.Chart.Courses.emplace_back(std::make_unique<ChartCourse>()).get()
-				: context.Chart.Courses.front().get(),
-			BranchType::Normal);
+		context.SetIsPlayback(false);
+		context.ReplaceChart({}, {});
 		SetChartDefaultSettingsAndCourses(context.Chart);
 
-		context.SetIsPlayback(false);
 		context.SetCursorBeat(Beat::Zero());
-		context.Undo.ClearAll();
 
 		timeline.Camera.PositionTarget.x = TimelineCameraBaseScrollX;
 		timeline.Camera.ZoomTarget = vec2(1.0f);
@@ -1425,6 +1408,7 @@ namespace PeepoDrumKit
 		// new behavior: use selected course for non-note events
 		if (context.ChartSelectedCourse != nullptr) {
 			const auto& courseRef = context.ChartSelectedCourse;
+			course->ImportedEndBeat = courseRef->ImportedEndBeat;
 			ApplyForEachGenericList(overloaded{
 				[&](GenericList list, SortedNotesList& typedList, const SortedNotesList& typedListRef) { }, // ignore notes
 				[&](GenericList list, auto& typedList, const auto& typedListRef)
@@ -1731,29 +1715,14 @@ namespace PeepoDrumKit
 
 		if (importChartFuture.valid() && importChartFuture._Is_ready())
 		{
-			const Time previousChartSongOffset = context.Chart.SongOffset;
-
 			AsyncImportChartResult loadResult = importChartFuture.get();
 
 			// TODO: Maybe also do date version check (?)
 			createBackupOfOriginalTJABeforeOverwriteSave = !loadResult.TJA.Parsed.HasPeepoDrumKitComment;
 
-			context.Chart = std::move(loadResult.Chart);
-			context.ChartFilePath = std::move(loadResult.ChartFilePath);
-			context.ResetChartsCompared();
-			context.SetSelectedChart(
-				context.Chart.Courses.empty() ?
-					context.Chart.Courses.emplace_back(std::make_unique<ChartCourse>()).get()
-					: context.Chart.Courses.front().get(),
-				BranchType::Normal);
+			context.ReplaceChart(std::move(loadResult.Chart), std::move(loadResult.ChartFilePath));
 			StartAsyncLoadingSongAudioFile(Path::TryMakeAbsolute(context.Chart.SongFileName, context.ChartFilePath));
 			StartAsyncLoadingSongJacketFile(Path::TryMakeAbsolute(context.Chart.SongJacket, context.ChartFilePath));
-
-			// NOTE: Prevent the cursor from changing screen position. Not needed if paused because a stable beat time is used instead
-			if (context.GetIsPlayback())
-				context.SetCursorTime(context.GetCursorTime() + (previousChartSongOffset - context.Chart.SongOffset));
-
-			context.Undo.ClearAll();
 		}
 
 		// NOTE: Just in case there is something wrong with the animation, that could otherwise prevent the song from finishing to load

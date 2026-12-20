@@ -452,6 +452,7 @@ namespace PeepoDrumKit
 
 		std::string CourseCreator;
 
+		Beat ImportedEndBeat = Beat::Zero();
 		SortedTempoMap TempoMap;
 
 		// TODO: Have per-branch scroll speed changes (?)
@@ -511,6 +512,7 @@ namespace PeepoDrumKit
 		std::vector<std::unique_ptr<ChartCourse>> Courses;
 
 		Time ChartDuration = {};
+		Time ImportedChartDuration = {};
 		std::string ChartTitle;
 		std::map<std::string, std::string> ChartTitleLocalized; // (alphabetically) ordered
 		std::string ChartSubtitle;
@@ -538,23 +540,36 @@ namespace PeepoDrumKit
 
 		// TODO: Maybe change to GetDurationOr(Time defaultDuration) and always pass in context.SongDuration (?)
 		inline Time GetDuration() const { return (ChartDuration.Seconds < 0.0) ? Time::Zero() : ChartDuration; }
+		// An explicit Chart Duration edit overrides the imported bar boundaries. Undo restores them.
+		inline b8 UseImportedEnd(const ChartCourse& course) const
+		{
+			return course.ImportedEndBeat > Beat::Zero() && ChartDuration == ImportedChartDuration;
+		}
+		inline Beat GetCourseEndBeat(const ChartCourse& course) const
+		{
+			return UseImportedEnd(course) ? course.ImportedEndBeat : course.TempoMap.TimeToBeat(GetDuration(), true);
+		}
+		inline Time GetCourseDuration(const ChartCourse& course) const
+		{
+			return UseImportedEnd(course) ? course.TempoMap.BeatToTime(course.ImportedEndBeat) : GetDuration();
+		}
 		inline Time GetUsedDuration(const ChartCourse& course) const
 		{
-			return Max(course.TempoMap.BeatToTime(FindCourseMaxUsedBeat(course)), GetDuration());
+			return Max(course.TempoMap.BeatToTime(FindCourseMaxUsedBeat(course)), GetCourseDuration(course));
 		}
 		// NOTE: Will break if chart contains negative time duration sections (not supported yet)
 		inline Time GetUsedDurationFast(const ChartCourse& course) const
 		{
-			return Max(course.TempoMap.BeatToTime(FindCourseMaxUsedBeatFast(course)), GetDuration());
+			return Max(course.TempoMap.BeatToTime(FindCourseMaxUsedBeatFast(course)), GetCourseDuration(course));
 		}
 		// NOTE: Time duration end is exclusive
 		inline Beat GetUsedBeatDuration(const ChartCourse& course) const
 		{
-			return Max(FindCourseMaxUsedBeat(course), course.TempoMap.TimeToBeat(GetDuration(), true) - Beat::FromTicks(1));
+			return Max(FindCourseMaxUsedBeat(course), GetCourseEndBeat(course) - Beat::FromTicks(1));
 		}
 		inline Beat GetUsedBeatDurationFast(const ChartCourse& course) const
 		{
-			return Max(FindCourseMaxUsedBeatFast(course), course.TempoMap.TimeToBeat(GetDuration(), true) - Beat::FromTicks(1));
+			return Max(FindCourseMaxUsedBeatFast(course), GetCourseEndBeat(course) - Beat::FromTicks(1));
 		}
 	};
 

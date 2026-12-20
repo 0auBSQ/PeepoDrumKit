@@ -231,6 +231,10 @@ namespace PeepoDrumKit
 
 		// NOTE: Defined as a fraction of a 4/4 bar
 		i32 CurrentGridBarDivision = 16;
+		i32 GridDivisionInput = CurrentGridBarDivision;
+		void DrawGridBarDivision(f32 width);
+		void StepGridBarDivision(const std::vector<i32>& divisions, i32 step, b8 increase);
+		f32 QuantizeConflictTimeRemaining = 0.0f;
 
 		vec2 MousePosThisFrame = {};
 		vec2 MousePosLastFrame = {};

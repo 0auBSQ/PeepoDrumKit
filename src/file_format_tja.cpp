@@ -701,9 +701,12 @@ namespace TJA
 					case Key::Course_HIDDENBRANCH: READ_AS_OTHER({ if (!ASCII::TryParse(in, out.HIDDENBRANCH)) { outErrors.Push(lineIndex, "Invalid int '%.*s'", FmtStrViewArgs(in)); } }); break;
 					case Key::Course_LIFE: { if (!ASCII::TryParse(in, out.LIFE)) { outErrors.Push(lineIndex, "Invalid int '%.*s'", FmtStrViewArgs(in)); } } break;
 					case Key::Course_SIDE: { if (!tryParseSongSelectSide(in, &out.SIDE)) { outErrors.Push(lineIndex, "Invalid SIDE '%.*s'", FmtStrViewArgs(in)); } } break;
-					case Key::Course_Unknown: { out.Others.emplace(token.KeyString, token.ValueString); outErrors.Push(lineIndex, "Unknown course-scoped (?) header '%.*s'", FmtStrViewArgs(token.KeyString)); } break;
-					case Key::Course_Invalid: { out.Others.emplace(token.KeyString, token.ValueString); outErrors.Push(lineIndex, "Invalid header '%.*s'", FmtStrViewArgs(token.KeyString)); } break;
-					course_other: { out.Others.emplace(token.KeyString, token.ValueString); } break;
+					case Key::Course_Unknown: outErrors.Push(lineIndex, "Unknown course-scoped (?) header '%.*s'", FmtStrViewArgs(token.KeyString)); goto course_other;
+					case Key::Course_Invalid: outErrors.Push(lineIndex, "Invalid header '%.*s'", FmtStrViewArgs(token.KeyString)); goto course_other;
+					course_other:
+						// A later player can override individual headers inherited from the previous course.
+						out.Others.insert_or_assign(std::string(token.KeyString), token.ValueString);
+						break;
 					default: { assert(!"Unhandled Key::Course_ switch case despite (Key::Course_First to Key::Course_Last) range check"); } break;
 #undef READ_AS_OTHER
 					}
@@ -1459,7 +1462,7 @@ namespace TJA
 				{
 					// Convert back from logical time
 					auto param = ToTJATime(command.Param.SetSudden);
-					appendCommandLine(out, Key::Chart_SUDDEN, std::string_view(buffer, sprintf_s(buffer, "%g %g", param.AppearanceOffset, param.MovementOffset)));
+					appendCommandLine(out, Key::Chart_SUDDEN, std::string_view(buffer, sprintf_s(buffer, "%g %g", param.AppearanceOffset.Seconds, param.MovementOffset.Seconds)));
 				} break;
 				case ParsedChartCommandType::SetJPOSScroll:
 				{

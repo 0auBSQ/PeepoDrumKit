@@ -618,7 +618,7 @@ namespace PeepoDrumKit
 			ChartCourse* Course;
 			BeatSortedList<GenericListStructWithType> NewData[EnumCount<GenericList>];
 			std::vector<GenericListStructWithType> ReplacedData;
-			b8 UpdateTempoMap, UpdateNotes;
+			b8 UpdateTempoMap, UpdateNotes = false;
 		};
 
 		struct RemoveMultipleGenericItems : Undo::Command
@@ -659,7 +659,7 @@ namespace PeepoDrumKit
 
 			ChartCourse* Course;
 			std::vector<GenericListStructWithType> OldData;
-			b8 UpdateTempoMap, UpdateNotes;
+			b8 UpdateTempoMap, UpdateNotes = false;
 		};
 
 		struct AddMultipleGenericItems_Paste : AddMultipleGenericItems

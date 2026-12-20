@@ -318,17 +318,14 @@ namespace PeepoDrumKit
 			outCourse.TempoMap.RebuildAccelerationStructure();
 			outCourse.RecalculateNoteStates();
 
-			// NOTE: use the non-0 shortest duration to prevent extra measures (editor need to display until max used beat in each difficulty)
-			if (!inCourse.Measures.empty()) {
-				Time courseDuration = outCourse.TempoMap.BeatToTime(inCourse.Measures.back().StartTime); // last measure end time
-				if (out.ChartDuration <= Time::Zero())
-					out.ChartDuration = courseDuration;
-				else if (courseDuration <= Time::Zero())
-					/* keep out.ChartDuration unchanged */;
-				else
-					out.ChartDuration = Min(out.ChartDuration, courseDuration);
+			// Each measure separator starts the next measure, including the sentinel after the final bar.
+			if (!inCourse.Measures.empty())
+			{
+				outCourse.ImportedEndBeat = inCourse.Measures.back().StartTime;
+				out.ChartDuration = Max(out.ChartDuration, outCourse.TempoMap.BeatToTime(outCourse.ImportedEndBeat));
 			}
 		}
+		out.ImportedChartDuration = out.ChartDuration;
 
 		return true;
 	}
@@ -391,13 +388,9 @@ namespace PeepoDrumKit
 
 			outCourse.Metadata.Others = inCourse.OtherMetadata;
 
-			// TODO: Is this implemented correctly..? Need to have enough measures to cover every note/command and pad with empty measures up to the chart duration
-			// BUG: NOPE! "07 ゲームミュージック/003D. MagiCatz/MagiCatz.tja" for example still gets rounded up and then increased by a measure each time it gets saved
-			// ... and even so does "Heat Haze Shadow 2.tja" without any weird time signatures..??
-			// 1. rounded beat of time can have 1 extra tick which would become a whole measure -> used truncated beat
-			// 2. use minimum length of difficulties in case the timing differ slightly
+			// Keep trailing bars in beat space to avoid rounding across a boundary on repeated saves.
 			const Beat inChartMaxUsedBeat = FindCourseMaxUsedBeat(inCourse);
-			const Beat inChartBeatDuration = inCourse.TempoMap.TimeToBeat(in.GetDuration(), true);
+			const Beat inChartBeatDuration = in.GetCourseEndBeat(inCourse);
 			std::vector<TJA::ConvertedMeasure> outConvertedMeasures;
 
 			inCourse.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)

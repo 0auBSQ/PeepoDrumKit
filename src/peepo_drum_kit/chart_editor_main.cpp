@@ -1,8 +1,10 @@
 #include "core_types.h"
 #include "core_string.h"
+#include "core_io.h"
 #include "chart_editor.h"
 #include "chart_editor_settings.h"
 #include "chart_editor_i18n.h"
+#include <filesystem>
 
 namespace PeepoDrumKit
 {
@@ -100,8 +102,29 @@ namespace PeepoDrumKit
 		assert(!"Unreachable"); return LoadSettingsResponse::ErrorAbort;
 	}
 
+	static void SetApplicationWorkingDirectory()
+	{
+		// Settings, fonts, sounds and locales all use paths relative to the application folder.
+		const auto exeDir = std::filesystem::u8path(Directory::GetExecutableDirectory());
+		const auto font = std::filesystem::path("assets") / FontMainFileNameDefault;
+		std::error_code ec;
+		if (std::filesystem::is_regular_file(exeDir / font, ec))
+		{
+			Directory::SetWorkingDirectory(exeDir.u8string());
+			return;
+		}
+
+		// Visual Studio puts the executable in build/bin/<platform>-<configuration>.
+		const auto projectDir = exeDir.parent_path().parent_path().parent_path();
+		if (std::filesystem::is_regular_file(projectDir / "PeepoDrumKit.sln", ec) &&
+			std::filesystem::is_regular_file(projectDir / font, ec))
+			Directory::SetWorkingDirectory(projectDir.u8string());
+	}
+
 	int EntryPoint()
 	{
+		SetApplicationWorkingDirectory();
+
 		// TODO: Parse arguments and write into global argv settings struct
 		// auto[argc, argv] = CommandLine::GetCommandLineUTF8();
 

@@ -99,6 +99,7 @@ X("ACT_TRANSFORM_SCALE_KEEP_TIME_POSITION",			"Keep Time Position") \
 X("ACT_TRANSFORM_SCALE_KEEP_ITEM_DURATION",			"Keep Item Duration") \
 X("ACT_TRANSFORM_SCALE_KEEP_EVENT_VALUE",			"Keep Other Event Values") \
 X("ACT_TRANSFORM_SCALE_QUANTIZE_TO_GRID",			"Quantize to Grid") \
+X("INFO_QUANTIZE_CONFLICT",							"Quantization canceled. Items would overlap on the same row.") \
 X("ACT_TRANSFORM_RATIO_2_1",						"2:1 (8th to 4th)") \
 X("ACT_TRANSFORM_RATIO_3_2",						"3:2 (12th to 8th)") \
 X("ACT_TRANSFORM_RATIO_4_3",						"4:3 (16th to 12th)") \

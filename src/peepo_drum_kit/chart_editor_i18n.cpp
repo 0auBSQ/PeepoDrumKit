@@ -66,17 +66,20 @@ namespace PeepoDrumKit::i18n
 	{
 		HashStringMapMutex.lock();
 		LocaleEntries.clear();
-        LocaleEntries.push_back(LocaleEntry {
+		LocaleEntries.push_back(LocaleEntry {
 			std::string("en"),
 			std::string("English")
 		});
 
-		std::filesystem::directory_iterator dirIter("locales");
-		for (const auto& entry : dirIter)
+		// External translations are optional. Keep built-in English if scanning fails.
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it("locales", ec), end; !ec && it != end; it.increment(ec))
 		{
-			if (entry.is_regular_file())
+			if (it->is_regular_file(ec))
 			{
-				std::fstream localeFile(entry.path(), std::ios::in);
+				std::fstream localeFile(it->path(), std::ios::in);
+				if (!localeFile.is_open())
+					continue;
 				std::stringstream strBuffer;
 				strBuffer << localeFile.rdbuf();
 				std::string content = strBuffer.str();
@@ -109,7 +112,7 @@ namespace PeepoDrumKit::i18n
 
 				iniParser.ForEachIniKeyValueLine(content, sectionFunc, keyValueFunc);
 
-				if (localeEntry.id != "en")
+				if (!localeEntry.id.empty() && localeEntry.id != "en")
 					LocaleEntries.push_back(localeEntry);
 			}
 		}
@@ -119,15 +122,13 @@ namespace PeepoDrumKit::i18n
 	void ReloadLocaleFile(cstr languageId)
 	{
 		HashStringMapMutex.lock();
+		defer { HashStringMapMutex.unlock(); };
 		std::cout << "Reloading locale to id " << languageId << std::endl;
 		InitBuiltinLocaleWithoutLock();
 		std::string localeFilePath = "locales/" + std::string(languageId) + ".ini";
 		std::fstream localeFile(localeFilePath, std::ios::in);
 		if (!localeFile.is_open())
-		{
-			localeFile.close();
-			localeFile.open(localeFilePath, std::ios::in);
-		}
+			return;
 		std::stringstream strBuffer;
 		strBuffer << localeFile.rdbuf();
 		std::string content = strBuffer.str();
@@ -156,7 +157,5 @@ namespace PeepoDrumKit::i18n
 		};
 
 		iniParser.ForEachIniKeyValueLine(content, sectionFunc, keyValueFunc);
-		
-		HashStringMapMutex.unlock();
 	}
 }
