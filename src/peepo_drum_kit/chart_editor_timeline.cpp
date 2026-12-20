@@ -822,13 +822,34 @@ namespace PeepoDrumKit
 	}
 
 	template <TimelineRowType RowType, typename T = GenericListItemType<TimelineRowToGenericList(RowType)>>
-	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list)
+	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list, std::set<Beat>& drawnItemGridBeats)
 	{
 		ChartTimeline& timeline = param.Timeline;
 		ChartContext& context = param.Context;
 		ImDrawList* drawListContent = param.DrawListContent;
 		const TimelineCamera& camera = timeline.Camera;
 		const ChartTimeline::MinMaxTime visibleTime = param.VisibleTime;
+
+		// NOTE: Per-item grid line
+		const f32 gridItemLineAlpha = (1 / 3.0f) * Gui::ColorConvertU32ToFloat4(TimelineGridSnapLineColor).w;
+		const ImVec2 clipRectMinOrig = drawListContent->GetClipRectMin();
+		const ImVec2 clipRectMaxOrig = drawListContent->GetClipRectMax();
+		auto drawItemGridLineAt = [&](f32 xLocal, Beat beat, f32 alphaFactor = 1.0)
+		{
+			if (alphaFactor <= 0 || drawnItemGridBeats.find(beat) != drawnItemGridBeats.end())
+				return; // no need to draw / already drawn
+			drawnItemGridBeats.insert(beat);
+			drawListContent->ChannelsSetCurrent(0);
+			drawListContent->PopClipRect(); // un-clip from upper/lower rows
+
+			const vec2 screenSpaceTL = timeline.LocalToScreenSpace(vec2(xLocal, 0.0f));
+			const u32 gridColorHex = GetGridColorHex(beat);
+			const u32 gridSnapLineColor = Gui::ColorU32WithNewAlpha(gridColorHex, alphaFactor * gridItemLineAlpha);
+			drawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, timeline.Regions.Content.GetHeight()), gridSnapLineColor, 3.0f);
+
+			drawListContent->PushClipRect(clipRectMinOrig, clipRectMaxOrig); // re-clip into upper/lower rows
+			drawListContent->ChannelsSetCurrent(1);
+		};
 
 		// TODO: Do culling by first determining min/max visible beat times then use those to continue / break inside loop (although problematic with TimeOffset?)
 		if constexpr (std::is_same_v<T, Note>)
@@ -849,16 +870,18 @@ namespace PeepoDrumKit
 				const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 				vec2 localTR = localTL;
 				vec2 localCenterEnd = localCenter;
+				const f32 noteScaleFactor = GetTimelineNoteScaleFactor(param.IsPlayback, param.CursorTime, param.CursorBeatOnPlaybackStart, it, startTime);
 
 				const auto game = context.ChartSelectedCourse->GameTypeAt(it.BeatTime);
 				if (it.BeatDuration > Beat::Zero())
 				{
 					localTR = vec2(timeline.Camera.TimeToLocalSpaceX(endTime), rowIt.LocalY);
 					localCenterEnd = localTR + vec2(0.0f, rowIt.LocalHeight * 0.5f);
+					drawItemGridLineAt(localTR.x, it.GetEnd(), noteScaleFactor);
 					DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), it.Type, game);
 				}
 
-				const f32 noteScaleFactor = GetTimelineNoteScaleFactor(param.IsPlayback, param.CursorTime, param.CursorBeatOnPlaybackStart, it, startTime);
+				drawItemGridLineAt(localTL.x, it.GetStart(), noteScaleFactor);
 				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, it.Type, game);
 
 				if (IsBalloonNote(it.Type) || it.BalloonPopCount > 0)
@@ -895,6 +918,7 @@ namespace PeepoDrumKit
 					const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 
 					const f32 noteScaleFactor = ConvertRange(0.0f, NoteDeleteAnimationDuration, 1.0f, 0.0f, ClampBot(data.ElapsedTimeSec, 0.0f));
+					drawItemGridLineAt(localTL.x, data.OriginalNote.GetStart(), noteScaleFactor);
 					DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, data.OriginalNote.Type, context.ChartSelectedCourse->GameTypeAt(data.OriginalNote.BeatTime));
 					// TODO: Also animate duration fading out or "collapsing" some other way (?)
 				}
@@ -919,6 +943,8 @@ namespace PeepoDrumKit
 				const vec2 localTR = vec2(timeline.Camera.TimeToLocalSpaceX(context.BeatToTime(maxBeat)), rowIt.LocalY);
 				const vec2 localCenterEnd = localTR + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 				const auto game = context.ChartSelectedCourse->GameTypeAt(minBeatAfter);
+				drawItemGridLineAt(localTL.x, minBeatAfter, 0.7f);
+				drawItemGridLineAt(localTR.x, maxBeat, 0.7f);
 				DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), timeline.LongNotePlacement.NoteType, game, 0.7f);
 				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), 1.0f, timeline.LongNotePlacement.NoteType, game, 0.7f);
 
@@ -938,6 +964,8 @@ namespace PeepoDrumKit
 				static constexpr f32 margin = 1.0f;
 				const vec2 localTL = vec2(camera.TimeToLocalSpaceX(startTime), 0.0f) + vec2(0.0f, rowIt.LocalY + margin);
 				const vec2 localBR = vec2(camera.TimeToLocalSpaceX(endTime), 0.0f) + vec2(0.0f, rowIt.LocalY + rowIt.LocalHeight - (margin * 2.0f));
+				drawItemGridLineAt(localBR.x, it.GetEnd(), it.ExpansionAnimationCurrent);
+				drawItemGridLineAt(localTL.x, it.GetStart(), it.ExpansionAnimationCurrent);
 				DrawTimelineGoGoTimeBackground(drawListContent, timeline.LocalToScreenSpace(localTL) + vec2(0.0f, 2.0f), timeline.LocalToScreenSpace(localBR), it.ExpansionAnimationCurrent, it.IsSelected);
 			}
 		}
@@ -966,6 +994,8 @@ namespace PeepoDrumKit
 
 				const f32 textHeight = Gui::GetFontSize();
 				const vec2 textPosition = timeline.LocalToScreenSpace(localSpaceCenter + vec2(4.0f, textHeight * -0.5f));
+
+				drawItemGridLineAt(localSpaceTL.x, thisLyric.BeatTime);
 
 				Gui::DisableFontPixelSnap(true);
 				{
@@ -1013,6 +1043,8 @@ namespace PeepoDrumKit
 				const vec2 localSpaceCenter = localSpaceTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 				const vec2 textPosition1 = timeline.LocalToScreenSpace(localSpaceCenter + vec2(3.0f, textHeight * -0.5f));
 				const vec2 textPosition2 = timeline.LocalToScreenSpace(localSpaceCenter + vec2(3.0f, (textHeight + lineHeight) * -0.5f));
+
+				drawItemGridLineAt(localSpaceTL.x, GetBeat(it));
 
 				Gui::DisableFontPixelSnap(true);
 				{
@@ -3904,16 +3936,24 @@ namespace PeepoDrumKit
 
 			drawers.DrawTimelineContent([&](ImDrawList* drawList)
 			{
-				DrawListContent = drawList;
+				// NOTE: Base background
+				if (DrawListContent == nullptr)
+				{
+					DrawListContent = drawList;
+					DrawListContent->ChannelsSetCurrent(0);
+					static constexpr f32 borders = 1.0f;
+					DrawListContent->AddRectFilled(Regions.Content.TL + vec2(borders), Regions.Content.BR - vec2(borders), TimelineBackgroundColor);
+				}
+
 				const DrawTimelineContentItemRowParam rowParam = { *this, context, DrawListContent, GetMinMaxVisibleTime(visibleTimeOverdraw), isPlayback, cursorTime, cursorBeatOnPlaybackStart };
 				DrawListContent->ChannelsSplit(2); // 0: background, 1: interactable objects and forground
 				DrawListContent->ChannelsSetCurrent(1);
+				std::set<Beat> drawnItemGridBeats = {};
 				DrawVisibleTimelineRows(*this, Regions.Content, TimelineHorizontalRowLineColor, [&](const ForEachRowData& rowIt)
 				{
-					// NOTE: Row items
 					auto drawRow = [&](auto&& List, auto&& typedList)
 					{
-						DrawTimelineContentItemRowT<GenericListToTimelineRow(List)>(rowParam, rowIt, typedList);
+						DrawTimelineContentItemRowT<GenericListToTimelineRow(List)>(rowParam, rowIt, typedList, drawnItemGridBeats);
 						return true;
 					};
 					ApplySingleGenericList(TimelineRowToGenericList(rowIt.RowType), drawRow, false, GetTagAsConstexpr_T{}, *context.ChartSelectedCourse);
@@ -3921,13 +3961,6 @@ namespace PeepoDrumKit
 			});
 			DrawListContent->PushClipRect(Regions.Content.TL, Regions.Content.BR);
 			Gui::PopFont();
-		}
-
-		// NOTE: Base background
-		{
-			DrawListContent->ChannelsSetCurrent(0);
-			static constexpr f32 borders = 1.0f;
-			DrawListContent->AddRectFilled(Regions.Content.TL + vec2(borders), Regions.Content.BR - vec2(borders), TimelineBackgroundColor);
 		}
 
 		// NOTE: Bar Line Drag Logic

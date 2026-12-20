@@ -518,6 +518,7 @@ namespace PeepoDrumKit
 					Gui::PopFont();
 
 					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
+					Gui::TextUnformatted(u8"- Add per-item grid lines");
 					Gui::TextUnformatted(u8"- Make each bar/beat and snap grid line colored individually by its beat position");
 					Gui::TextUnformatted(u8"- Allow choosing the OpTk or Jiro2 convention for whether each roll's body is stretchable.");
 					Gui::TextUnformatted(u8"- (for the full change list, please refer to the commit history)");
