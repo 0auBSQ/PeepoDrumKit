@@ -490,25 +490,6 @@ namespace TJA
 			return false;
 		};
 
-		static constexpr auto validateEndOfMeasureNoteCount = [](size_t noteCountAtEndOfMeasure, i32 lineIndex, ErrorList& outErrors)
-		{
-			if (noteCountAtEndOfMeasure <= 1)
-				return;
-
-#if 0 // TODO: JUMP HERE
-			static constexpr i32 supported4By4BarDivisions[] = { 1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 192 };
-			for (const i32 supportedDivision : supported4By4BarDivisions)
-			{
-				if (noteCountAtEndOfMeasure == supportedDivision)
-					return;
-			}
-
-			// TODO: Also needs to take time signature into account..?
-			// TODO: Report error if measure note count not nicely divisible assuming max 1/192nd (?)
-			outErrors.Push(lineIndex, "Unusual note count measure division (?)");
-#endif
-		};
-
 		ParsedTJA outTJA = {};
 
 		size_t currentMeasureNoteCount = 0;
@@ -809,7 +790,6 @@ namespace TJA
 							outErrors.Error(lineIndex, "Missing end-of-measure comma");
 							pushChartCommand(ParsedChartCommandType::MeasureEnd);
 #endif
-							validateEndOfMeasureNoteCount(currentMeasureNoteCount, lineIndex, outErrors);
 							currentMeasureNoteCount = 0;
 							pendingMeterLine = -1;
 							currentlyInBetweenMeasure = false;
@@ -1112,8 +1092,6 @@ namespace TJA
 							pushChartCommand(ParsedChartCommandType::MeasureEnd);
 							if (&c != &token.ValueString.back())
 								outErrors.Push(lineIndex, "Unexpected trailing data after end-of-measure comma");
-
-							validateEndOfMeasureNoteCount(currentMeasureNoteCount, lineIndex, outErrors);
 
 							currentMeasureNoteCount = 0;
 							pendingMeterLine = -1;
