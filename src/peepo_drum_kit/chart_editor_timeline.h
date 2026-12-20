@@ -137,38 +137,24 @@ namespace PeepoDrumKit
 		case TimelineRowType::JPOSScroll: return GenericList::JPOSScroll;
 		case TimelineRowType::Sudden: return GenericList::Sudden;
 		case TimelineRowType::GameType: return GenericList::GameTypeChanges;
-		default: assert(false); return GenericList::Count;
+		default:
+			assert(IsEnumInBound(row)); // constexpr usages must pass assert, or compilation will fail
+			return GenericList::Count;
 		}
 	}
 
+	template <TimelineRowType RowType>
+	using TimelineRowToGenericList_t = std::integral_constant<GenericList, TimelineRowToGenericList(RowType)>;
+
 	constexpr TimelineRowType GenericListToTimelineRow(GenericList list)
 	{
-		switch (list)
-		{
-		case GenericList::TempoChanges: return TimelineRowType::Tempo;
-		case GenericList::SignatureChanges: return TimelineRowType::TimeSignature;
-		case GenericList::Notes_Normal: return TimelineRowType::Notes_Normal;
-		case GenericList::Notes_Expert: return TimelineRowType::Notes_Expert;
-		case GenericList::Notes_Master: return TimelineRowType::Notes_Master;
-		case GenericList::ScrollChanges: return TimelineRowType::ScrollSpeed;
-		case GenericList::BarLineChanges: return TimelineRowType::BarLineVisibility;
-		case GenericList::GoGoRanges: return TimelineRowType::GoGoTime;
-		case GenericList::Lyrics: return TimelineRowType::Lyrics;
-		case GenericList::ScrollType: return TimelineRowType::ScrollType;
-		case GenericList::JPOSScroll: return TimelineRowType::JPOSScroll;
-		case GenericList::Sudden: return TimelineRowType::Sudden;
-		case GenericList::GameTypeChanges: return TimelineRowType::GameType;
-		case GenericList::HiSpeedChanges: return TimelineRowType::HiSpeed;
-		default: assert(false); return TimelineRowType::Count;
-		}
+		auto getRowType = [](auto&& List) { return TypeToEnum<TimelineRowToGenericList_t, std::integral_constant<GenericList, List>, TimelineRowType>; };
+		return ApplySingleGenericList(list, getRowType, TimelineRowType::Count, GetTagAsConstexpr_T{});
 	}
 
 	constexpr BranchType TimelineRowToBranchType(TimelineRowType rowType)
 	{
-		return
-			(rowType == TimelineRowType::Notes_Normal) ? BranchType::Normal :
-			(rowType == TimelineRowType::Notes_Expert) ? BranchType::Expert :
-			(rowType == TimelineRowType::Notes_Master) ? BranchType::Master : BranchType::Count;
+		return IsEnumInBound(rowType) ? ListBranchType(TimelineRowToGenericList(rowType)) : BranchType::Count;
 	}
 
 	struct TimelineRegion : Rect
@@ -389,7 +375,7 @@ namespace PeepoDrumKit
 	template <GenericList List>
 	void ChartTimeline::ExecuteConvertSelectionToEvents(ChartContext& context)
 	{
-		using TEvent = GenericListStructType<List>;
+		using TEvent = GenericListItemType<List>;
 		static constexpr bool isLongEvent = IsMemberAvailable<TEvent, GenericMember::Beat_Duration>;
 		ChartCourse& course = *context.ChartSelectedCourse;
 

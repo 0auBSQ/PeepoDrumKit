@@ -262,7 +262,9 @@ namespace PeepoDrumKit
 			X(ImGuiDataType_Bool)
 			X(ImGuiDataType_String)
 #undef X
-		default: assert(false); return keep_or_static_cast<TRet>(vError);
+		default:
+			assert(IsEnumInBound(ImGuiDataType_(type))); // constexpr usages must pass assert, or compilation will fail
+			return keep_or_static_cast<TRet>(vError);
 		}
 	}
 
@@ -294,8 +296,6 @@ namespace PeepoDrumKit
 					for (i32 c = 0; c < in.Components; c++)
 					{
 						out.HasValueIncrement |= (1 << c);
-						using TT = decltype(get<ImGuiDataType_Float>(in.Value));
-						constexpr b8 a = has_get_v<MultiEditDataUnion, ImGuiDataType_Float>;
 						ApplySingleImGuiDataType(in.DataType, overloaded{
 							[&](MultiEditDataUnion& outInc, const auto& v, const auto& inV) { assert(false && "unsupported type"); return 0; },
 							[&](auto&& outInc, const auto& v, const auto& inV) { outInc[c] = (v[c] - inV[c]); return 0; },

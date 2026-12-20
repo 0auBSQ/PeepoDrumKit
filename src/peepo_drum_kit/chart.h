@@ -798,7 +798,13 @@ namespace PeepoDrumKit
 
 	/// tuple-like GenericMember access definition
 
+	// to get template argument for ApplySingleGenericMember and ApplySingleGenericList
+	struct GetTagAsConstexpr_T {};
+
 	// types with all members available
+
+	template <GenericMember Member>
+	constexpr __forceinline std::integral_constant<GenericMember, Member> get(GetTagAsConstexpr_T) { return {}; }
 
 	template <GenericMember Member, typename GenericMemberUnionT, expect_type_t<GenericMemberUnionT, GenericMemberUnion> = true>
 	constexpr decltype(auto) get(GenericMemberUnionT&& values)
@@ -1052,7 +1058,9 @@ namespace PeepoDrumKit
 		X(GenericMember::CPX_HiSpeed)
 		X(GenericMember::GameType_V)
 #undef X
-		default: assert(false); return keep_or_static_cast<TRet>(vError);
+		default:
+			assert(IsEnumInBound(member)); // constexpr usages must pass assert, or compilation will fail
+			return keep_or_static_cast<TRet>(vError);
 		}
 	}
 
@@ -1249,6 +1257,9 @@ namespace PeepoDrumKit
 
 	/// tuple-like GenericList access definition
 
+	template <GenericList List>
+	constexpr __forceinline std::integral_constant<GenericList, List> get(GetTagAsConstexpr_T) { return {}; }
+
 	// member accessing in decltype(), enclose by () for returning a reference
 	template <GenericList List, typename ChartCourseT, expect_type_t<ChartCourseT, ChartCourse> = true>
 	constexpr decltype(auto) get(ChartCourseT&& course)
@@ -1270,8 +1281,9 @@ namespace PeepoDrumKit
 		else static_assert(false, "unhandled or invalid GenericList value");
 	}
 
+	// The type of course event list
 	template <GenericList List>
-	using GenericListType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<ChartCourse>()))>>;
+	using GenericListContainerType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<ChartCourse>()))>>;
 
 	template <GenericList List, typename GenericListStructT, expect_type_t<GenericListStructT, GenericListStruct> = true>
 	constexpr decltype(auto) get(GenericListStructT&& inValue)
@@ -1295,7 +1307,7 @@ namespace PeepoDrumKit
 
 	// Access functions for concrete GenericListStruct types
 	template <GenericList List>
-	using GenericListStructType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<GenericListStruct>()))>>;
+	using GenericListItemType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<GenericListStruct>()))>>;
 
 	template <typename T>
 	struct IsNonListChartEventTrait : std::false_type { };
@@ -1304,13 +1316,13 @@ namespace PeepoDrumKit
 	struct IsChartEventTypeHelper : std::false_type { };
 
 	template <typename T, GenericList... Lists>
-	struct IsChartEventTypeHelper<T, enum_sequence<GenericList, Lists...>> : std::bool_constant<(... || expect_type_v<T, GenericListStructType<Lists>>)> { };
+	struct IsChartEventTypeHelper<T, enum_sequence<GenericList, Lists...>> : std::bool_constant<(... || expect_type_v<T, GenericListItemType<Lists>>)> { };
 
 	template <typename T>
 	constexpr b8 IsChartEventType = IsNonListChartEventTrait<std::remove_cv_t<std::remove_reference_t<T>>>::value || IsChartEventTypeHelper<T, make_enum_sequence<GenericList>>::value;
 
 	template <typename T>
-	constexpr GenericList ChartEventTypeToGenericList = TypeToEnum<GenericListStructType, T, GenericList>;
+	constexpr GenericList ChartEventTypeToGenericList = TypeToEnum<GenericListItemType, T, GenericList>;
 
 	template <typename TEvent, typename GenericListStructT, expect_type_t<GenericListStructT, GenericListStruct> = true>
 	constexpr decltype(auto) get(GenericListStructT&& inValue)
@@ -1360,18 +1372,21 @@ namespace PeepoDrumKit
 		X(GenericList::HiSpeedChanges)
 		X(GenericList::GameTypeChanges)
 #undef X
-		default: assert(false); return keep_or_static_cast<TRet>(vError);
+		default:
+			assert(IsEnumInBound(list)); // constexpr usages must pass assert, or compilation will fail
+			return keep_or_static_cast<TRet>(vError);
 		}
 	}
 
 	// Apply `action` on `args` resolved by every valid `list` (unrolled in compile-time)
+	// `action` receives a `list` argument, which implicitly converts to a constexpr GenericList value and can be used within template arguments
 	// The returned value from `action` is ignored for simplicity.
 	template <GenericList... Lists, typename FAction, typename... TCastedArgs>
 	constexpr void ApplyForEachGenericList(enum_sequence<GenericList, Lists...>, FAction&& action, TCastedArgs&&... args)
 	{
 		([&] {
 			constexpr GenericList List = Lists;
-			action(Lists, get<List>(std::forward<TCastedArgs>(args))...);
+			action(get<List>(GetTagAsConstexpr_T{}), get<List>(std::forward<TCastedArgs>(args))...);
 		}(), ...);
 	}
 
@@ -1381,39 +1396,43 @@ namespace PeepoDrumKit
 		ApplyForEachGenericList(make_enum_sequence<GenericList>(), std::forward<FAction>(action), std::forward<TCastedArgs>(args)...);
 	}
 
-	// course list attribute query helpers
-	struct GetRawByteSize_T {};
-
-	template <GenericMember Member>
-	constexpr __forceinline size_t get(GetRawByteSize_T) { return sizeof(GenericMemberType<Member>); }
-
-	struct GetListStructAvailableMemberFlags_T {};
-
-	template <GenericList List>
-	constexpr __forceinline GenericMemberFlags get(GetListStructAvailableMemberFlags_T) {
-		return AvailableMemberFlags<GenericListStructType<List>>;
-	}
-
 	// course list attribute query functions
-	constexpr b8 IsNotesList(GenericList list) { return (list == GenericList::Notes_Normal) || (list == GenericList::Notes_Expert) || (list == GenericList::Notes_Master); }
-	constexpr b8 ListHasDurations(GenericList list) { return IsNotesList(list) || (list == GenericList::GoGoRanges); }
+	constexpr b8 IsNotesList(GenericList list)
+	{
+		return ApplySingleGenericList<b8>(list,
+			[](auto&& List) constexpr { return expect_type_v<GenericListItemType<List>, Note>; }, false,
+			GetTagAsConstexpr_T{});
+	}
+	constexpr b8 ListHasDurations(GenericList list)
+	{
+		return ApplySingleGenericList<b8>(list,
+			[](auto&& List) constexpr { return IsMemberAvailable<GenericListItemType<List>, GenericMember::Beat_Duration>; }, false,
+			GetTagAsConstexpr_T{});
+	}
 	constexpr b8 ListIsStartAfterLastEndRequired(GenericList list) { return IsNotesList(list); }
-	constexpr b8 ListIsItemEndBounded(GenericList list) { return IsNotesList(list) || (list == GenericList::GoGoRanges) || (list == GenericList::JPOSScroll); }
+	constexpr b8 ListIsItemEndBounded(GenericList list) { return ListHasDurations(list) || (list == GenericList::JPOSScroll); }
 	constexpr b8 ListHasNoteStaticEffects(GenericList list) { return (list == GenericList::TempoChanges) || (list == GenericList::ScrollChanges) || (list == GenericList::ScrollType) || (list == GenericList::Sudden) || (list == GenericList::HiSpeedChanges) || (list == GenericList::GameTypeChanges); }
 	constexpr b8 ListHasBarlineStaticEffects(GenericList list) { return ListHasNoteStaticEffects(list) || (list == GenericList::BarLineChanges); }
+	constexpr BranchType ListBranchType(GenericList list)
+	{
+		return (list == GenericList::Notes_Normal) ? BranchType::Normal
+			: (list == GenericList::Notes_Expert) ? BranchType::Expert
+			: (list == GenericList::Notes_Master) ? BranchType::Master
+			: BranchType::Count;
+	}
 
 	constexpr size_t GetGenericMember_RawByteSize(GenericMember member)
 	{
 		return ApplySingleGenericMember<size_t>(member,
-			[](size_t size) constexpr { return size; }, 0, 0,
-			GetRawByteSize_T());
+			[](auto&& Member) constexpr { return sizeof(GenericMemberType<Member>); }, 0, 0,
+			GetTagAsConstexpr_T{});
 	}
 
 	constexpr GenericMemberFlags GetAvailableMemberFlags(GenericList list)
 	{
 		return ApplySingleGenericList<GenericMemberFlags>(list,
-			[](GenericMemberFlags flags) constexpr { return flags; }, GenericMemberFlags_None,
-			GetListStructAvailableMemberFlags_T());
+			[](auto&& List) constexpr { return AvailableMemberFlags<GenericListItemType<List>>; }, GenericMemberFlags_None,
+			GetTagAsConstexpr_T{});
 	}
 
 	constexpr size_t GetGenericListCount(const ChartCourse& course, GenericList list)

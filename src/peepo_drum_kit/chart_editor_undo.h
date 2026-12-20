@@ -51,13 +51,6 @@ namespace PeepoDrumKit
 	{
 		// ChartCourse member accessing helpers
 
-		template <typename TEvent> struct ChartCourseListTypeHelper { using type = BeatSortedList<TEvent>; };
-		template <> struct ChartCourseListTypeHelper<TempoChange> { using type = SortedTempoMap; };
-		template <> struct ChartCourseListTypeHelper<HiSpeedChange> { using type = SortedTempoMap; };
-		template <> struct ChartCourseListTypeHelper<TimeSignatureChange> { using type = SortedTempoMap; };
-
-		template <typename TEvent> using ChartCourseListType = typename ChartCourseListTypeHelper<TEvent>::type;
-
 		template <typename TEvent> struct TempoMapMemberPointerHelper { constexpr static auto value = nullptr; };
 		template <> struct TempoMapMemberPointerHelper<TempoChange> { constexpr static auto value = &SortedTempoMap::Tempo; };
 		template <> struct TempoMapMemberPointerHelper<HiSpeedChange> { constexpr static auto value = &SortedTempoMap::HiSpeed; };
@@ -65,6 +58,9 @@ namespace PeepoDrumKit
 
 		template <typename TEvent>
 		constexpr BeatSortedList<TEvent> SortedTempoMap::* TempoMapMemberPointer = TempoMapMemberPointerHelper<TEvent>::value;
+
+		template <typename TEvent>
+		using ChartCourseListType = std::conditional_t<TempoMapMemberPointer<TEvent> == nullptr, BeatSortedList<TEvent>, SortedTempoMap>;
 
 		template <auto SortedTempoMap::* EventList, typename TMap>
 		constexpr __forceinline decltype(auto) GetEventList(TMap&& MapOrList)
@@ -78,7 +74,7 @@ namespace PeepoDrumKit
 		template <GenericList... Lists>
 		constexpr b8 NeedRebuildAccelerationStructureOnRefresh(GenericList list, enum_sequence<GenericList, Lists...>)
 		{
-			return (false || ... || (ForceConsteval<TempoMapMemberPointer<GenericListStructType<Lists>> != nullptr> && list == Lists));
+			return (false || ... || (ForceConsteval<TempoMapMemberPointer<GenericListItemType<Lists>> != nullptr> && list == Lists));
 		}
 		constexpr b8 NeedRebuildAccelerationStructureOnRefresh(GenericList list)
 		{

@@ -821,7 +821,7 @@ namespace PeepoDrumKit
 			: TimelineGridSnapHigherTupletLineColor;
 	}
 
-	template <typename T, TimelineRowType RowType>
+	template <TimelineRowType RowType, typename T = GenericListItemType<TimelineRowToGenericList(RowType)>>
 	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list)
 	{
 		ChartTimeline& timeline = param.Timeline;
@@ -3911,24 +3911,12 @@ namespace PeepoDrumKit
 				DrawVisibleTimelineRows(*this, Regions.Content, TimelineHorizontalRowLineColor, [&](const ForEachRowData& rowIt)
 				{
 					// NOTE: Row items
-					switch (rowIt.RowType)
+					auto drawRow = [&](auto&& List, auto&& typedList)
 					{
-					case TimelineRowType::Tempo: DrawTimelineContentItemRowT<TempoChange, TimelineRowType::Tempo>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.Tempo); break;
-					case TimelineRowType::TimeSignature: DrawTimelineContentItemRowT<TimeSignatureChange, TimelineRowType::TimeSignature>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.Signature); break;
-					case TimelineRowType::Notes_Normal: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Normal>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Normal); break;
-					case TimelineRowType::Notes_Expert: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Expert>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Expert); break;
-					case TimelineRowType::Notes_Master: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Master>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Master); break;
-					case TimelineRowType::ScrollSpeed: DrawTimelineContentItemRowT<ScrollChange, TimelineRowType::ScrollSpeed>(rowParam, rowIt, context.ChartSelectedCourse->ScrollChanges); break;
-					case TimelineRowType::BarLineVisibility: DrawTimelineContentItemRowT<BarLineChange, TimelineRowType::BarLineVisibility>(rowParam, rowIt, context.ChartSelectedCourse->BarLineChanges); break;
-					case TimelineRowType::GoGoTime: DrawTimelineContentItemRowT<GoGoRange, TimelineRowType::GoGoTime>(rowParam, rowIt, context.ChartSelectedCourse->GoGoRanges); break;
-					case TimelineRowType::Lyrics: DrawTimelineContentItemRowT<LyricChange, TimelineRowType::Lyrics>(rowParam, rowIt, context.ChartSelectedCourse->Lyrics); break;
-					case TimelineRowType::GameType: DrawTimelineContentItemRowT<GameTypeChange, TimelineRowType::GameType>(rowParam, rowIt, context.ChartSelectedCourse->GameTypeChanges); break;
-					case TimelineRowType::ScrollType: DrawTimelineContentItemRowT<ScrollType, TimelineRowType::ScrollType>(rowParam, rowIt, context.ChartSelectedCourse->ScrollTypes); break;
-					case TimelineRowType::HiSpeed: DrawTimelineContentItemRowT<HiSpeedChange, TimelineRowType::HiSpeed>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.HiSpeed); break;
-					case TimelineRowType::JPOSScroll: DrawTimelineContentItemRowT<JPOSScrollChange, TimelineRowType::JPOSScroll>(rowParam, rowIt, context.ChartSelectedCourse->JPOSScrollChanges); break;
-					case TimelineRowType::Sudden: DrawTimelineContentItemRowT<SuddenChange, TimelineRowType::Sudden>(rowParam, rowIt, context.ChartSelectedCourse->SuddenChanges); break;
-					default: { assert(!"Missing TimelineRowType switch case"); } break;
-					}
+						DrawTimelineContentItemRowT<GenericListToTimelineRow(List)>(rowParam, rowIt, typedList);
+						return true;
+					};
+					ApplySingleGenericList(TimelineRowToGenericList(rowIt.RowType), drawRow, false, GetTagAsConstexpr_T{}, *context.ChartSelectedCourse);
 				});
 			});
 			DrawListContent->PushClipRect(Regions.Content.TL, Regions.Content.BR);

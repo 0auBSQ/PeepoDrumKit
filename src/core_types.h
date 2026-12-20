@@ -163,6 +163,9 @@ constexpr __forceinline void IncrementEnum(EnumType& inOutEnum)
 	inOutEnum = static_cast<EnumType>(static_cast<std::underlying_type_t<EnumType>>(inOutEnum) + 1);
 }
 
+template <typename EnumType>
+constexpr b8 IsEnumInBound(EnumType value) { return value >= EnumType(0) && value < EnumCountMember<EnumType>; }
+
 // NOTE: Template programming helpers
 template <typename EnumType, EnumType... Enums>
 struct enum_sequence {
@@ -184,7 +187,7 @@ using make_enum_sequence = typename make_enum_sequence_helper<EnumType, std::mak
 template <template <auto> typename EnumToType, typename T, typename EnumType, EnumType... Values>
 constexpr EnumType FirstMatchEnumToType(enum_sequence<EnumType, Values...>)
 {
-	return std::min({ (expect_type_v<T, EnumToType<Values>> ? Values : EnumCountMember<EnumType>)... });
+	return ForceConsteval<std::min({ (expect_type_v<T, EnumToType<Values>> ? Values : EnumCountMember<EnumType>)... })>;
 }
 
 template <template <auto> typename EnumToType, typename T, typename EnumType>
