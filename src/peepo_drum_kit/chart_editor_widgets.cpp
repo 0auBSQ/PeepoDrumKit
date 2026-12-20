@@ -1247,7 +1247,7 @@ namespace PeepoDrumKit
 		GetF&& getValue, SetF&& setValue, EqualF&& isEqualValues, i32 component = 0)
 	{
 		// TODO: Maybe option to switch between Beat/Time interpolation modes (?)
-		static constexpr auto getT = [](const TempChartItem& item) -> f64 { return item.MemberValues.BeatStart().Ticks; };
+		static constexpr auto getT = [](const TempChartItem& item) -> f64 { return item.MemberValues.BeatStart().BeatsFraction(); };
 		static constexpr auto getInterpolatedValue = [](const TempChartItem& startItem, const TempChartItem& endItem, const TempChartItem& thisItem, const T& startValue, const T& endValue) -> T
 		{
 			return ConvertRange(getT(startItem), getT(endItem), startValue, endValue, getT(thisItem));
@@ -2085,7 +2085,7 @@ namespace PeepoDrumKit
 								Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
 								Gui::BeginDisabled(!context.RangeSelection.IsActiveAndHasEnd());
 								if (SpriteButton(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() })) {
-									auto timeSig = TimeSignature(context.RangeSelection.GetDuration().Ticks, Beat::FromBars(1).Ticks).GetSimplified(4);
+									auto timeSig = SignatureFromDuration(context.RangeSelection.GetDuration()).GetSimplified(4);
 									v->I32_V[0] = timeSig.Numerator;
 									v->I32_V[1] = timeSig.Denominator;
 									result->ValueChanged = (1 << components) - 1;
@@ -2093,7 +2093,7 @@ namespace PeepoDrumKit
 								Gui::EndDisabled();
 							});
 							auto getV = [](const TempChartItem& item, i32 c) { return item.MemberValues.TimeSignature()[c]; };
-							auto setV = [](TempChartItem& item, i32 v, i32 c) { item.MemberValues.TimeSignature()[c] = v; };
+							auto setV = [](TempChartItem& item, i32 v, i32 c) { if (v != 0) item.MemberValues.TimeSignature()[c] = v; };
 							if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 								valueWasChanged = true;
 							for (i32 c = 0; c < components; c++) {
@@ -2610,8 +2610,8 @@ namespace PeepoDrumKit
 
 				const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
 				// NOTE: Specifically to prevent ugly "flashing" between add/remove labels during playback
-				const b8 disallowRemoveButton = (cursorBeat.Ticks < 0) || context.GetIsPlayback();
-				const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeat.Ticks < 0);
+				const b8 disallowRemoveButton = (cursorBeat < Beat::Zero()) || context.GetIsPlayback();
+				const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeat < Beat::Zero());
 
 				const TempoChange* tempoChangeAtCursor = course.TempoMap.Tempo.TryFindLastAtBeat(cursorBeat);
 				const Tempo tempoAtCursor = (tempoChangeAtCursor != nullptr) ? tempoChangeAtCursor->Tempo : FallbackEvent<TempoChange>.Tempo;
@@ -2667,7 +2667,7 @@ namespace PeepoDrumKit
 					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
 					auto insertOrUpdateCursorSignatureChange = [&](TimeSignature newSignature)
 					{
-						// TODO: Also floor cursor beat to next whole bar (?)
+						if (!IsTimeSignatureSupported(newSignature)) return;
 						if (signatureChangeAtCursor == nullptr || signatureChangeAtCursor->Beat != cursorBeat)
 							context.Undo.Execute<Commands::AddTimeSignatureChange>(&course, &course.TempoMap, TimeSignatureChange(cursorBeat, newSignature));
 						else
@@ -2688,7 +2688,7 @@ namespace PeepoDrumKit
 					Gui::BeginDisabled(!hasRangeSelection);
 					if (SpriteButton(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
 					{
-						insertOrUpdateCursorSignatureChange(TimeSignature(context.RangeSelection.GetDuration().Ticks, Beat::FromBars(1).Ticks).GetSimplified(4));
+						insertOrUpdateCursorSignatureChange(SignatureFromDuration(context.RangeSelection.GetDuration()).GetSimplified(4));
 					}
 					Gui::EndDisabled();
 					if (!disallowRemoveButton && signatureChangeAtCursor != nullptr && signatureChangeAtCursor->Beat == cursorBeat)
@@ -3218,7 +3218,7 @@ namespace PeepoDrumKit
 
 			const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
 			const LyricChange* lyricChangeAtCursor = context.ChartSelectedCourse->Lyrics.TryFindLastAtBeat(cursorBeat);
-			Gui::BeginDisabled(cursorBeat.Ticks < 0);
+			Gui::BeginDisabled(cursorBeat < Beat::Zero());
 
 			static constexpr auto guiDoubleButton = [](cstr labelA, cstr labelB) -> i32
 			{

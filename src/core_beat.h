@@ -5,58 +5,68 @@
 #include <functional>
 #include <numeric>
 
+// Musical units are quarter notes. The all-zero representation is 0/1 so the
+// editor's zero-initialized event unions can continue to copy Beat by value.
 struct Beat
 {
-	// NOTE: Meaning a 4/4 bar can be meaningfully subdivided into 192 parts, as is a common convention for rhythm games
-	static constexpr i32 TicksPerBeat = (40320 / 4); //(20160 / 4); //(192 / 4);
-
-	i32 Ticks;
-
+	static constexpr i32 LegacyTicksPerBeat = 10080;
 	Beat() = default;
-	constexpr explicit Beat(i32 ticks) : Ticks(ticks) {}
+	static constexpr Beat Zero() { return { 0, 0 }; }
+	static constexpr Beat FromBeats(i64 beats) { return { beats, 0 }; }
+	static constexpr Beat FromBars(i32 bars, i32 beatsPerBar = 4) { return FromBeats(i64(bars) * beatsPerBar); }
+	static Beat Fraction(i64 numerator, i64 denominator);
+	static Beat FromTicks(i32 ticks) { return Fraction(ticks, LegacyTicksPerBeat); }
+	static Beat FromBeatsFraction(f64 value);
+	static constexpr Beat OpenEnd() { return { 1, -1 }; }
+	constexpr bool IsOpenEnd() const { return DenMinusOne == -1; }
+	constexpr bool IsLarge() const { return DenMinusOne == -2; }
+	f64 BeatsFraction() const;
+	std::string ToString() const;
+	static bool TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat = LegacyTicksPerBeat);
+	// The normalized components are available directly for small fractions only.
+	constexpr i64 Numerator() const { assert(DenMinusOne >= 0); return Num; }
+	constexpr i64 Denominator() const { assert(DenMinusOne >= 0); return DenMinusOne + 1; }
 
-	constexpr f64 BeatsFraction() const { return static_cast<f64>(Ticks) / static_cast<f64>(TicksPerBeat); }
-
-	static constexpr Beat Zero() { return Beat(0); }
-	static constexpr Beat FromTicks(i32 ticks) { return Beat(ticks); }
-	static constexpr Beat FromBeats(i32 beats) { return Beat(TicksPerBeat * beats); }
-	static constexpr Beat FromBars(i32 bars, i32 beatsPerBar = 4) { return FromBeats(bars * beatsPerBar); }
-	static constexpr Beat FromBeatsFraction(f64 fraction) { return FromTicks(static_cast<i32>(Round(fraction * static_cast<f64>(TicksPerBeat)))); }
-
-	constexpr b8 operator==(const Beat& other) const { return Ticks == other.Ticks; }
-	constexpr b8 operator!=(const Beat& other) const { return Ticks != other.Ticks; }
-	constexpr b8 operator<=(const Beat& other) const { return Ticks <= other.Ticks; }
-	constexpr b8 operator>=(const Beat& other) const { return Ticks >= other.Ticks; }
-	constexpr b8 operator<(const Beat& other) const { return Ticks < other.Ticks; }
-	constexpr b8 operator>(const Beat& other) const { return Ticks > other.Ticks; }
-
-	constexpr Beat operator+(const Beat& other) const { return Beat(Ticks + other.Ticks); }
-	constexpr Beat operator-(const Beat& other) const { return Beat(Ticks - other.Ticks); }
-	constexpr Beat operator*(const i32 ticks) const { return Beat(Ticks * ticks); }
-	constexpr Beat operator/(const i32 ticks) const { return Beat(Ticks / ticks); }
-	constexpr Beat operator%(const Beat& other) const { return Beat(Ticks % other.Ticks); }
-	constexpr i32 operator/(const Beat& other) const { return Ticks / other.Ticks; }
-
-	constexpr Beat& operator+=(const Beat& other) { (Ticks += other.Ticks); return *this; }
-	constexpr Beat& operator-=(const Beat& other) { (Ticks -= other.Ticks); return *this; }
-	constexpr Beat& operator*=(const i32 ticks) { (Ticks *= ticks); return *this; }
-	constexpr Beat& operator/=(const i32 ticks) { (Ticks *= ticks); return *this; }
-	constexpr Beat& operator%=(const Beat& other) { (Ticks %= other.Ticks); return *this; }
-
-	constexpr Beat operator+() const { return Beat(+Ticks); }
-	constexpr Beat operator-() const { return Beat(-Ticks); }
+	constexpr bool operator==(Beat other) const { return Num == other.Num && DenMinusOne == other.DenMinusOne; }
+	constexpr bool operator!=(Beat other) const { return !(*this == other); }
+	bool operator<(Beat other) const;
+	bool operator>(Beat other) const { return other < *this; }
+	bool operator<=(Beat other) const { return !(other < *this); }
+	bool operator>=(Beat other) const { return !(*this < other); }
+	Beat operator+(Beat other) const;
+	Beat operator-(Beat other) const;
+	Beat operator*(i64 factor) const;
+	Beat operator/(i64 divisor) const;
+	Beat Ratio(Beat other) const;
+	i32 operator/(Beat other) const;
+	Beat operator%(Beat other) const;
+	Beat& operator+=(Beat other) { return *this = *this + other; }
+	Beat& operator-=(Beat other) { return *this = *this - other; }
+	Beat& operator*=(i64 factor) { return *this = *this * factor; }
+	Beat& operator/=(i64 divisor) { return *this = *this / divisor; }
+	Beat& operator%=(Beat other) { return *this = *this % other; }
+	Beat operator+() const { return *this; }
+	Beat operator-() const;
+private:
+	constexpr Beat(i64 n, i64 dMinusOne) : Num(n), DenMinusOne(dMinusOne) {}
+	i64 Num, DenMinusOne;
+	friend struct LargeBeat;
 };
+static_assert(std::is_trivially_copyable_v<Beat>);
 
-constexpr Beat abs(Beat beat) { return Beat(abs(beat.Ticks)); }
-template <typename T, std::enable_if_t<!expect_type_v<T, Beat>, bool> = true>
-constexpr auto operator*(T&& v, Beat beat) { return beat * v; }
-inline Beat FloorBeatToGrid(Beat beat, Beat grid) { return Beat::FromTicks(static_cast<i32>(Floor(static_cast<f64>(beat.Ticks) / static_cast<f64>(grid.Ticks))) * grid.Ticks); }
-inline Beat RoundBeatToGrid(Beat beat, Beat grid) { return Beat::FromTicks(static_cast<i32>(Round(static_cast<f64>(beat.Ticks) / static_cast<f64>(grid.Ticks))) * grid.Ticks); }
-inline Beat CeilBeatToGrid(Beat beat, Beat grid) { return Beat::FromTicks(static_cast<i32>(Ceil(static_cast<f64>(beat.Ticks) / static_cast<f64>(grid.Ticks))) * grid.Ticks); }
-constexpr i32 MaxGridBarDivision = Beat::FromBars(1).Ticks;
+inline Beat abs(Beat beat) { return beat < Beat::Zero() ? -beat : beat; }
+inline Beat operator*(i64 v, Beat beat) { return beat * v; }
+// Least common multiple of reduced slot denominators. On string size overflow, return zero and the exact count.
+size_t RequiredSlots(const std::vector<Beat>& positions, std::string& exact);
+
+Beat FloorBeatToGrid(Beat beat, Beat grid);
+Beat RoundBeatToGrid(Beat beat, Beat grid);
+Beat CeilBeatToGrid(Beat beat, Beat grid);
+
+// This is a UI limit, independent of the precision of imported or edited beats.
+constexpr i32 MaxGridBarDivision = 40320;
 constexpr b8 IsValidGridBarDivision(i32 division) { return division >= 1 && division <= MaxGridBarDivision; }
-// Drawing and range fill both require a strictly positive step, even for malformed settings.
-constexpr Beat GetGridBeatSnap(i32 gridBarDivision) { return Beat::FromBars(1) / std::clamp(gridBarDivision, 1, MaxGridBarDivision); }
+inline Beat GetGridBeatSnap(i32 gridBarDivision) { return Beat::Fraction(4, std::clamp(gridBarDivision, 1, MaxGridBarDivision)); }
 constexpr b8 IsTupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 3 == 0); }
 constexpr b8 IsQuintupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 5 == 0); }
 constexpr b8 IsSeptupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 7 == 0); }
@@ -82,8 +92,8 @@ struct TimeSignature
 	constexpr TimeSignature(i32 numerator, i32 denominator) : Numerator(numerator), Denominator(denominator) {}
 
 	constexpr i32 GetBeatsPerBar() const { return Numerator; }
-	constexpr Beat GetDurationPerBeat() const { return Beat::FromBars(1) / Denominator; }
-	constexpr Beat GetDurationPerBar() const { const auto sim = GetSimplified(); return Beat::FromBars(1) * sim.Numerator / sim.Denominator; }
+	Beat GetDurationPerBeat() const { return Beat::Fraction(4, Denominator); }
+	Beat GetDurationPerBar() const { return Beat::Fraction(4LL * Numerator, Denominator); }
 
 	constexpr size_t size() const { return 2; }
 	constexpr i32* data() { return &Numerator; }
@@ -102,12 +112,10 @@ struct TimeSignature
 		if (Sign(*this) != Sign(other))
 			return Sign(*this) - Sign(other);
 
-		const auto simpThis = GetSimplified(), simpOther = other.GetSimplified();
-		if ((simpThis.Numerator < simpOther.Numerator) && (simpThis.Denominator >= simpOther.Denominator))
-			return -1;
-		if ((simpThis.Numerator > simpOther.Numerator) && (simpThis.Denominator <= simpOther.Denominator))
-			return 1;
-		return simpThis.Numerator * simpOther.Denominator - simpOther.Numerator * simpThis.Denominator;
+		const i64 left = i64(Numerator) * other.Denominator;
+		const i64 right = i64(other.Numerator) * Denominator;
+		const i32 order = (left > right) - (left < right);
+		return (Denominator < 0) != (other.Denominator < 0) ? -order : order;
 	}
 	constexpr b8 operator<=(const TimeSignature& other) const { return Compare(other) <= 0; }
 	constexpr b8 operator>=(const TimeSignature& other) const { return Compare(other) >= 0; }
@@ -163,8 +171,9 @@ struct TimeSignature
 
 template <typename T, std::enable_if_t<!expect_type_v<T, TimeSignature>, bool> = true>
 constexpr auto operator*(T&& v, TimeSignature signature) { return signature * v; }
-constexpr b8 IsTimeSignatureSupported(TimeSignature v) { return (v.Numerator != 0 && v.Denominator > 0) && (Beat::FromBars(1).Ticks % v.Denominator) == 0; }
-constexpr TimeSignature MinAbsSafeTimeSignature = { 1, 4 * Beat::TicksPerBeat };
+constexpr b8 IsTimeSignatureSupported(TimeSignature v) { return v.Numerator != 0 && v.Numerator != I32Min && v.Denominator != 0 && v.Denominator != I32Min; }
+TimeSignature SignatureFromDuration(Beat beats, i32 sign = 1);
+constexpr TimeSignature MinAbsSafeTimeSignature = { 1, MaxGridBarDivision };
 constexpr TimeSignature SafetyCheckTimeSignature(TimeSignature v) { return (Sign(v) < 0) ? TimeSignature(ClampTop(v, -MinAbsSafeTimeSignature)) : TimeSignature(ClampBot(v, MinAbsSafeTimeSignature)); }
 
 // NOTE: Defined within PeepoDrumKit for making the Get/SetBeat() and other access functions accessible
@@ -290,22 +299,22 @@ public:
 
 struct TempoMapAccelerationStructure
 {
-	// NOTE: Pre calculated beat times up to the last tempo change
-	std::vector<Time> BeatTickToTimes;
-	std::vector<Complex> BeatTickToHBScrollBeatTicks;
-	std::vector<size_t> IdxBeatTickDurationSignChanges;
-	Time MinTime = Time::Zero(), MaxTime = Time::Zero();
-	f64 FirstTempoBPM = 0.0, LastTempoBPM = 0.0;
-	Complex FirstHiSpeed = { 0, 0 }, LastHiSpeed = { 0, 0 };
-	TimeSignature FirstSignature = { 0, 0 }, LastSignature = { 0, 0 };
-
+	// One anchor per distinct change beat. The last segment is open-ended.
+	struct Segment
+	{
+		Beat Start;
+		Time StartTime;
+		Complex Scroll;
+		f64 SecondsPerBeat;
+		Complex ScrollPerBeat;
+	};
+	std::vector<Segment> Segments;
+	std::vector<size_t> DirectionStarts;
+	const Segment& AtBeat(Beat beat) const;
 	Time ConvertBeatToTimeUsingLookupTableIndexing(Beat beat) const;
-	Beat ConvertTimeToBeatUsingLookupTableBinarySearch(Time time) const;
-	Beat ConvertTimeToBeatUsingLookupTableBinarySearch(Time time, bool truncTo0) const;
+	Beat ConvertTimeToBeatUsingLookupTableBinarySearch(Time time, bool truncTo0 = false) const;
 	Complex ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(Beat beat, Time time) const;
 
-	Time GetLastCalculatedTime() const;
-	Complex GetLastCalculatedHBScrollBeatTick() const;
 	void Rebuild(const TempoChange* tempoChanges, size_t tempoCount, const HiSpeedChange* hiSpeedChanges, size_t hiSpeedCount, const TimeSignatureChange* signatureChanges, size_t signatureCount);
 };
 
@@ -320,7 +329,7 @@ using SortedSignatureChangesList = BeatSortedList<TimeSignatureChange>;
 
 struct SortedTempoMap
 {
-	// NOTE: These must always remain sorted and only have changes with (Beat.Ticks >= 0)
+	// NOTE: These must always remain sorted and only have changes with (Beat >= 0)
 	SortedTempoChangesList Tempo;
 	SortedHiSpeedChangesList HiSpeed;
 	SortedSignatureChangesList Signature;
@@ -347,11 +356,9 @@ public:
 		{
 			const TimeSignatureChange* thisChange = signatureChangeIt.Next(Signature.Sorted, beatIt);
 			TimeSignature thisSignature = (thisChange == nullptr) ? FallbackTimeSignature : thisChange->Signature;
-			b8 isSignatureNegative = (thisSignature.Numerator < 0) != (thisSignature.Denominator < 0);
-			thisSignature.Numerator = (isSignatureNegative ? -1 : 1) * ClampBot(abs(thisSignature.Numerator), 1);
-			thisSignature.Denominator = ClampBot(abs(thisSignature.Denominator), 1);
+			if (!IsTimeSignatureSupported(thisSignature)) thisSignature = FallbackTimeSignature;
 
-			const Beat durationPerBar = std::max(abs(thisSignature.GetDurationPerBar()), Beat::FromTicks(1));
+			const Beat durationPerBar = abs(thisSignature.GetDurationPerBar());
 			if (auto flow = perBeatBarFunc(ForEachBeatBarData{ thisSignature, beatIt, barIndex, true }); flow == ControlFlow::Break) {
 				return;
 			} else if (flow == ControlFlow::Continue) {
@@ -588,7 +595,7 @@ size_t BeatSortedList<T>::InsertOrFunc(const T& valueToInsert, Func funcExist)
 	}
 
 #if PEEPO_DEBUG
-	assert(GetBeat(valueToInsert).Ticks >= 0);
+	assert(GetBeat(valueToInsert) >= Beat::Zero());
 	assert(ValidateIsSortedByBeat(*this));
 #endif
 

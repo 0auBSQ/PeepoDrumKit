@@ -87,6 +87,7 @@ namespace PeepoDrumKit
 		Beat GetUsedBeatDurationFast(const ChartCourse& course) const { return Chart.GetUsedBeatDurationFast(course); }
 
 		void ResetChartsCompared() { ChartsCompared = { { ChartSelectedCourse, { ChartSelectedBranch } } }; CompareMode = false; }
+		std::string ExportError;
 		b8 TrySaveChartToFile(std::string_view filePath, b8 createBackup);
 
 		void ReplaceChart(ChartProject&& chart, std::string filePath)
@@ -216,8 +217,8 @@ namespace PeepoDrumKit
 	static constexpr f32 MaxVolumeHardLimit = F32Max;
 
 	// limited values to prevent crashes due to high load
-	static constexpr i32 MinTimeSignatureValue = -Beat::TicksPerBeat * 4;
-	static constexpr i32 MaxTimeSignatureValue = Beat::TicksPerBeat * 4;
+	static constexpr i32 MinTimeSignatureValue = -MaxGridBarDivision;
+	static constexpr i32 MaxTimeSignatureValue = MaxGridBarDivision;
 	static constexpr f32 MinBPM = -60000.0f;
 	static constexpr f32 MaxBPM = 60000.0f;
 

@@ -61,11 +61,11 @@ namespace PeepoDrumKit
 							} else if constexpr (expect_type_v<T, Complex>) {
 								checkMatch(ApproxmiatelySame(typedValueA, typedValueB), typedValueA, typedValueB);
 							} else if constexpr (expect_type_v<T, Time>) {
-								checkMatch(ApproxmiatelySame(typedValueA.Seconds, typedValueB.Seconds), typedValueA.Seconds, typedValueB.Seconds);
+								checkMatch(typedValueA == typedValueB || ApproxmiatelySame(typedValueA.Seconds, typedValueB.Seconds), typedValueA.Seconds, typedValueB.Seconds);
 							} else if constexpr (expect_type_v<T, Tempo>) {
 								checkMatch(ApproxmiatelySame(typedValueA.BPM, typedValueB.BPM), typedValueA.BPM, typedValueB.BPM);
 							} else if constexpr (expect_type_v<T, Beat>) {
-								checkMatch(typedValueA == typedValueB, typedValueA.Ticks, typedValueB.Ticks);
+								checkMatch(typedValueA == typedValueB, typedValueA.BeatsFraction(), typedValueB.BeatsFraction());
 							} else {
 								checkMatch(typedValueA == typedValueB, typedValueA, typedValueB);
 							}
@@ -189,6 +189,7 @@ namespace PeepoDrumKit
 	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out)
 	{
 		out.ChartDuration = Time::Zero();
+		out.ImportedBPM = inTJA.Metadata.BPM;
 		out.ChartTitle = inTJA.Metadata.TITLE;
 		out.ChartTitleLocalized = inTJA.Metadata.TITLE_localized;
 		out.ChartSubtitle = inTJA.Metadata.SUBTITLE;
@@ -222,11 +223,12 @@ namespace PeepoDrumKit
 			outCourse.PlayerSide = std::clamp(inCourse.CourseMetadata.START_PLAYERSIDE, 1, outCourse.Style);
 
 			outCourse.CourseCreator = inCourse.CourseMetadata.NOTESDESIGNER;
+			outCourse.CommandsBeforeStart = inTJA.Courses[i].BeforeStart;
 
 			outCourse.Life = Clamp(static_cast<TowerLives>(inCourse.CourseMetadata.LIFE), TowerLives::Min, TowerLives::Max);
 			outCourse.Side = Clamp(static_cast<Side>(inCourse.CourseMetadata.SIDE), Side{}, Side::Count);
 
-			outCourse.TempoMap.Tempo.Sorted = { TempoChange(Beat::Zero(), inTJA.Metadata.BPM) };
+			outCourse.TempoMap.Tempo.Sorted.clear();
 			outCourse.TempoMap.Signature.Sorted = { TimeSignatureChange(Beat::Zero(), TimeSignature(4, 4)) };
 			TimeSignature lastSignature = TimeSignature(4, 4);
 
@@ -242,6 +244,9 @@ namespace PeepoDrumKit
 
 			for (const TJA::ConvertedMeasure& inMeasure : inCourse.Measures)
 			{
+				outCourse.ImportedMeasures.push_back(inMeasure.Layout);
+				for (const auto& [offset, command] : inMeasure.ExtraCommands)
+					outCourse.ExtraCommands.emplace_back(inMeasure.StartTime + offset, command);
 				for (const TJA::ConvertedNote& inNote : inMeasure.Notes)
 				{
 					if (inNote.Type == TJA::NoteType::End_BalloonOrDrumroll)
@@ -279,7 +284,7 @@ namespace PeepoDrumKit
 				}
 
 				for (const TJA::ConvertedTempoChange& inTempoChange : inMeasure.TempoChanges)
-					outCourse.TempoMap.Tempo.InsertOrUpdate(TempoChange(inMeasure.StartTime + inTempoChange.TimeWithinMeasure, inTempoChange.Tempo));
+					outCourse.TempoMap.Tempo.Sorted.emplace_back(inMeasure.StartTime + inTempoChange.TimeWithinMeasure, inTempoChange.Tempo);
 
 				for (const TJA::ConvertedHiSpeedChange& inHiSpeedChange : inMeasure.HiSpeedChanges)
 					outCourse.TempoMap.HiSpeed.Sorted.push_back(HiSpeedChange{ (inMeasure.StartTime + inHiSpeedChange.TimeWithinMeasure), inHiSpeedChange.HiSpeed });
@@ -305,7 +310,10 @@ namespace PeepoDrumKit
 			}
 
 			for (const TJA::ConvertedGoGoRange& inGoGoRange : inCourse.GoGoRanges)
-				outCourse.GoGoRanges.Sorted.push_back(GoGoRange { inGoGoRange.StartTime, (inGoGoRange.EndTime - inGoGoRange.StartTime) });
+			{
+				auto& range = outCourse.GoGoRanges.Sorted.emplace_back(GoGoRange{ inGoGoRange.StartTime, inGoGoRange.EndTime - inGoGoRange.StartTime });
+				range.ImplicitEnd = inGoGoRange.ImplicitEnd;
+			}
 
 			//outCourse.TempoMap.SetTempoChange(TempoChange());
 			//outCourse.TempoMap = inCourse.GoGoRanges;
@@ -330,7 +338,7 @@ namespace PeepoDrumKit
 		return true;
 	}
 
-	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment)
+	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment, std::string* error)
 	{
 		static constexpr cstr FallbackTJAChartTitle = "Untitled Chart";
 		out.Metadata.TITLE = !in.ChartTitle.empty() ? in.ChartTitle : FallbackTJAChartTitle;
@@ -357,12 +365,19 @@ namespace PeepoDrumKit
 			out.PeepoDrumKitCommentDate = BuildInfo::CompilationDateParsed;
 		}
 
+		auto hasInitialTempoCommand = [](const ChartCourse& course)
+		{
+			if (course.ImportedMeasures.empty()) return false;
+			const auto& order = course.ImportedMeasures.front().Order;
+			return std::find(order.begin(), order.end(), std::make_pair(Beat::Zero(), TJA::ParsedChartCommandType::ChangeTempo)) != order.end();
+		};
 		if (!in.Courses.empty())
 		{
 			if (!in.Courses[0]->TempoMap.Tempo.empty())
 			{
 				const TempoChange* initialTempo = in.Courses[0]->TempoMap.Tempo.TryFindLastAtBeat(Beat::Zero());
-				out.Metadata.BPM = (initialTempo != nullptr) ? initialTempo->Tempo : FallbackTempo;
+				out.Metadata.BPM = hasInitialTempoCommand(*in.Courses[0]) ? in.ImportedBPM :
+					(initialTempo != nullptr) ? initialTempo->Tempo : FallbackTempo;
 			}
 		}
 
@@ -379,6 +394,7 @@ namespace PeepoDrumKit
 			outCourse.Metadata.STYLE = inCourse.Style;
 			outCourse.Metadata.START_PLAYERSIDE = inCourse.PlayerSide;
 			outCourse.Metadata.NOTESDESIGNER = inCourse.CourseCreator;
+			outCourse.BeforeStart = inCourse.CommandsBeforeStart;
 			for (const Note& inNote : inCourse.Notes_Normal) if (IsBalloonNote(inNote.Type)) { outCourse.Metadata.BALLOON.push_back(inNote.BalloonPopCount); }
 			// outCourse.Metadata.SCOREINIT = inCourse.ScoreInit;
 			// outCourse.Metadata.SCOREDIFF = inCourse.ScoreDiff;
@@ -389,22 +405,50 @@ namespace PeepoDrumKit
 			outCourse.Metadata.Others = inCourse.OtherMetadata;
 
 			// Keep trailing bars in beat space to avoid rounding across a boundary on repeated saves.
-			const Beat inChartMaxUsedBeat = FindCourseMaxUsedBeat(inCourse);
+			Beat inChartMaxUsedBeat = FindCourseMaxUsedBeat(inCourse);
+			if (!inCourse.ExtraCommands.empty())
+				inChartMaxUsedBeat = Max(inChartMaxUsedBeat, inCourse.ExtraCommands.back().first);
 			const Beat inChartBeatDuration = in.GetCourseEndBeat(inCourse);
 			std::vector<TJA::ConvertedMeasure> outConvertedMeasures;
 
+			bool beforeStart = false;
+			ApplyForEachGenericList([&](GenericList, const auto& items)
+			{
+				if (!items.empty() && GetBeat(items[0]) < Beat::Zero()) beforeStart = true;
+			}, inCourse);
+			if (beforeStart)
+			{
+				if (error) *error = "Course " + std::to_string(out.Courses.size()) + " has an event before beat zero.";
+				return false;
+			}
+			Beat lastNoteEnd = Beat::Zero();
+			for (const auto& note : inCourse.Notes_Normal) lastNoteEnd = Max(lastNoteEnd, note.GetEnd());
+			for (const auto& change : inCourse.TempoMap.Signature)
+			{
+				if (!IsTimeSignatureSupported(change.Signature))
+				{
+					if (error) *error = "Invalid time signature at beat " + change.Beat.ToString() + ".";
+					return false;
+				}
+			}
+			const Beat end = Max(inChartMaxUsedBeat, inChartBeatDuration);
 			inCourse.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 			{
-				if (it.Beat > inChartMaxUsedBeat && it.Beat >= inChartBeatDuration) // ensure max used beat is converted
-					return ControlFlow::Break;
-				if (it.IsBar)
+				if (it.Beat > end) return ControlFlow::Break;
+				const bool boundary = it.Beat == end && it.Beat > Beat::Zero() && lastNoteEnd < end;
+				if (boundary && inChartMaxUsedBeat < end) return ControlFlow::Break;
+				const size_t index = outConvertedMeasures.size();
+				auto& measure = outConvertedMeasures.emplace_back();
+				measure.StartTime = it.Beat;
+				measure.TimeSignature = it.Signature;
+				measure.EndOnly = boundary;
+				if (index < inCourse.ImportedMeasures.size())
 				{
-					TJA::ConvertedMeasure& outConvertedMeasure = outConvertedMeasures.emplace_back();
-					outConvertedMeasure.StartTime = it.Beat;
-					outConvertedMeasure.TimeSignature = it.Signature;
+					const auto& original = inCourse.ImportedMeasures[index];
+					if (original.Start == it.Beat && original.Duration == abs(it.Signature.GetDurationPerBar()))
+						measure.Layout = original;
 				}
-				// if max used beat is converted, can stop it now
-				return (it.Beat >= inChartMaxUsedBeat && it.Beat >= inChartBeatDuration) ? ControlFlow::Break : ControlFlow::Fallthrough;
+				return it.Beat >= end ? ControlFlow::Break : ControlFlow::Continue;
 			});
 
 			if (outConvertedMeasures.empty())
@@ -422,9 +466,22 @@ namespace PeepoDrumKit
 				return (it == measures.rend()) ? nullptr : &*it;
 			};
 
+			// A meter change can only take effect on a bar boundary in TJA.
+			// Do not silently move an edited signature to the next measure.
+			for (const auto& change : inCourse.TempoMap.Signature)
+			{
+				const auto* measure = tryFindMeasureForBeat(outConvertedMeasures, change.Beat);
+				if (!measure || measure->StartTime != change.Beat)
+				{
+					if (error) *error = "Course " + std::to_string(out.Courses.size()) + " has a time signature at beat " +
+						change.Beat.ToString() + ". Move it to a bar boundary before saving.";
+					return false;
+				}
+			}
+
 			for (const TempoChange& inTempoChange : inCourse.TempoMap.Tempo)
 			{
-				if (!(&inTempoChange == &inCourse.TempoMap.Tempo[0] && inTempoChange.Tempo.BPM == out.Metadata.BPM.BPM))
+				if (!(inTempoChange.Beat == Beat::Zero() && !hasInitialTempoCommand(inCourse) && &inTempoChange == &inCourse.TempoMap.Tempo[0] && inTempoChange.Tempo.BPM == out.Metadata.BPM.BPM))
 				{
 					TJA::ConvertedMeasure* outConvertedMeasure = tryFindMeasureForBeat(outConvertedMeasures, inTempoChange.Beat);
 					if (assert(outConvertedMeasure != nullptr); outConvertedMeasure != nullptr)
@@ -432,6 +489,13 @@ namespace PeepoDrumKit
 				}
 			}
 
+			for (const auto& [beat, command] : inCourse.ExtraCommands)
+			{
+				auto* measure = tryFindMeasureForBeat(outConvertedMeasures, beat);
+				if (!measure) return false;
+				measure->ExtraCommands.emplace_back(beat - measure->StartTime, command);
+			}
+			auto extra = inCourse.ExtraCommands.begin();
 			Time lastNoteTimeOffset = Time::Zero();
 			for (const Note& inNote : inCourse.Notes_Normal)
 			{
@@ -446,7 +510,13 @@ namespace PeepoDrumKit
 						outConvertedMeasure->Notes.push_back(TJA::ConvertedNote { ((inNote.BeatTime + inNote.BeatDuration) - outConvertedMeasure->StartTime), TJA::NoteType::End_BalloonOrDrumroll });
 				}
 
-				const Time thisNoteTimeOffset = ApproxmiatelySame(inNote.TimeOffset.Seconds, 0.0) ? Time::Zero() : inNote.TimeOffset;
+				while (extra != inCourse.ExtraCommands.end() && extra->first <= inNote.BeatTime)
+				{
+					if (extra->second.Type == TJA::ParsedChartCommandType::ChangeDelay)
+						lastNoteTimeOffset = extra->second.Param.ChangeDelay.Value;
+					++extra;
+				}
+				const Time thisNoteTimeOffset = inNote.TimeOffset;
 				if (thisNoteTimeOffset != lastNoteTimeOffset)
 				{
 					outConvertedMeasure->DelayChanges.push_back(TJA::ConvertedDelayChange { (inNote.BeatTime - outConvertedMeasure->StartTime), thisNoteTimeOffset });
@@ -512,12 +582,17 @@ namespace PeepoDrumKit
 					outConvertedMeasureStart->GoGoChanges.push_back(TJA::ConvertedGoGoChange{ (gogo.BeatTime - outConvertedMeasureStart->StartTime), true });
 				// end
 				const Beat endTime = gogo.BeatTime + Max(Beat::Zero(), gogo.BeatDuration);
+				if (gogo.ImplicitEnd && (endTime == end || inCourse.GoGoRanges.TryFindExactAtBeat(endTime))) continue;
 				TJA::ConvertedMeasure* outConvertedMeasureEnd = tryFindMeasureForBeat(outConvertedMeasures, endTime);
 				if (assert(outConvertedMeasureEnd != nullptr); outConvertedMeasureEnd != nullptr)
 					outConvertedMeasureEnd->GoGoChanges.push_back(TJA::ConvertedGoGoChange{ (endTime - outConvertedMeasureEnd->StartTime), false });
 			}
 
-			TJA::ConvertConvertedMeasuresToParsedCommands(outConvertedMeasures, outCourse.ChartCommands);
+			if (!TJA::ConvertConvertedMeasuresToParsedCommands(outConvertedMeasures, outCourse.ChartCommands, error))
+			{
+				if (error) *error = "Course " + std::to_string(out.Courses.size()) + ", " + *error;
+				return false;
+			}
 		}
 
 		return true;

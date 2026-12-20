@@ -121,12 +121,12 @@ namespace PeepoDrumKit
 
 		static IniMemberParseResult FromString(std::string_view stringToParse, Beat& out)
 		{
-			return ASCII::TryParse(stringToParse, out.Ticks) ? IniMemberParseResult {} : MemberParseError("Invalid int");
+			return Beat::TryParse(stringToParse, out) ? IniMemberParseResult {} : MemberParseError("Invalid int");
 		}
 
 		static void ToString(const Beat& in, std::string& stringToAppendTo)
 		{
-			char b[32]; stringToAppendTo += std::string_view(b, sprintf_s(b, "%d", in.Ticks));
+			stringToAppendTo += in.ToString();
 		}
 
 		static IniMemberParseResult FromString(std::string_view stringToParse, CustomSelectionPattern& out)
@@ -377,7 +377,7 @@ namespace PeepoDrumKit
 			}
 		});
 
-		out.General.DrumrollAutoHitBarDivision.Value = Clamp(out.General.DrumrollAutoHitBarDivision.Value, 1, Beat::TicksPerBeat);
+		out.General.DrumrollAutoHitBarDivision.Value = Clamp(out.General.DrumrollAutoHitBarDivision.Value, 1, MaxGridBarDivision);
 
 		return parser.Result;
 	}

@@ -1432,7 +1432,8 @@ namespace PeepoDrumKit
 			return false;
 
 		TJA::ParsedTJA tja;
-		if (!ConvertChartProjectToTJA(Chart, tja))
+		ExportError.clear();
+		if (!ConvertChartProjectToTJA(Chart, tja, true, &ExportError))
 			return false;
 
 		// Stage Save As paths in the export. A failed write must leave the live project untouched.
@@ -1480,7 +1481,7 @@ namespace PeepoDrumKit
 		if (!context.TrySaveChartToFile(filePath, createBackupOfOriginalTJABeforeOverwriteSave))
 		{
 			const std::string message = "Could not save the chart to\n\"" + std::string(filePath) +
-				"\"\n\nYour edits are still open. Check the destination and its permissions, or use Save As to choose another location.";
+				"\"\n\n" + (context.ExportError.empty() ? "Check the destination and its permissions, or use Save As to choose another location." : context.ExportError) + "\nYour edits are still open.";
 			Shell::ShowMessageBox(message, "Peepo Drum Kit - Save failed",
 				Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Error, ApplicationHost::GlobalState.NativeWindowHandle);
 			return false;

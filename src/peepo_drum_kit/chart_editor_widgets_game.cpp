@@ -505,8 +505,8 @@ namespace PeepoDrumKit
 		{
 			return (other.OriginalNote == nullptr) ? F32Max
 				: (other.ScrollType == ScrollMethod::NMSCROLL) ? vbpsOther * timeDistance.Seconds
-				: (other.ScrollType == ScrollMethod::HBSCROLL) ? scrollOther * abs(curr.Beat - other.Beat).Ticks / Beat::TicksPerBeat
-				: /* (prev.ScrollType == ScrollMethod::BMSCROLL) ? */ 1.0f * abs(curr.Beat - other.Beat).Ticks / Beat::TicksPerBeat;
+				: (other.ScrollType == ScrollMethod::HBSCROLL) ? scrollOther * abs(curr.Beat - other.Beat).BeatsFraction()
+				: /* (prev.ScrollType == ScrollMethod::BMSCROLL) ? */ 1.0f * abs(curr.Beat - other.Beat).BeatsFraction();
 		};
 
 		auto getNoteDistance = [&]()
@@ -1068,7 +1068,7 @@ namespace PeepoDrumKit
 					}
 					else
 					{
-						const i32 maxHitCount = (it->OriginalNote->BeatDuration.Ticks / drummrollHitInterval.Ticks);
+						const i32 maxHitCount = (it->OriginalNote->BeatDuration / drummrollHitInterval);
 						const Beat hitIntervalRoundedDuration = (drummrollHitInterval * maxHitCount);
 
 						i32 drumrollHitsSoFar = 0;
@@ -1188,11 +1188,11 @@ namespace PeepoDrumKit
 								ImGui::TextUnformatted("Time: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{ return attr.Time.ToString(true); }));
 								ImGui::TextUnformatted("Internal Beat: " + fmt([&](const NoteAttr& attr, const vec2& pos)
-								{ return ASCII::ToString(attr.Beat.Ticks / f32{ Beat::TicksPerBeat }) + " beats"; }));
+								{ return attr.Beat.ToString() + " beats"; }));
 								ImGui::TextUnformatted("HBScroll Beat: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{
 									auto ticksHBScrollBeat = tempoChanges.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(attr.Beat, attr.Time);
-									return ASCII::ToString(ticksHBScrollBeat / Beat::TicksPerBeat) + " beats";
+									return ASCII::ToString(ticksHBScrollBeat) + " beats";
 								}));
 								ImGui::TextUnformatted("Tempo: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{ return ASCII::ToString(attr.Tempo.BPM) + " BPM"; }));

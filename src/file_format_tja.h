@@ -150,7 +150,7 @@ namespace TJA
 	{
 		TokenType Type;
 		Key Key;
-		i16 LineIndex;
+		i32 LineIndex;
 		std::string_view Line;
 		std::string_view KeyString;
 		std::string_view ValueString;
@@ -413,6 +413,8 @@ namespace TJA
 		ParsedChartCommandType Type;
 		struct ParamData
 		{
+			std::string RawLine;
+			b8 ImplicitEnd = false;
 			struct { std::vector<NoteType> Notes; } MeasureNotes;
 			struct { TimeSignature Value; } ChangeTimeSignature;
 			struct { Tempo Value; } ChangeTempo;
@@ -475,6 +477,7 @@ namespace TJA
 	{
 		ParsedCourseMetadata Metadata;
 		std::vector<ParsedChartCommand> ChartCommands;
+		size_t BeforeStart = 0;
 		b8 HasChart;
 	};
 
@@ -586,6 +589,16 @@ namespace TJA
 		f32 Duration;
 	};
 
+	// Preserve the source subdivision and the order of commands sharing a beat.
+	struct MeasureLayout
+	{
+		Beat Start, Duration;
+		size_t Slots = 0;
+		std::vector<std::pair<Beat, ParsedChartCommandType>> Order;
+		struct Meter { Beat Offset; TimeSignature Value; std::string Text; };
+		std::vector<Meter> Meters;
+	};
+
 	struct ConvertedMeasure
 	{
 		Beat StartTime;
@@ -602,12 +615,16 @@ namespace TJA
 		std::vector<ConvertedBarLineChange> BarLineChanges;
 		std::vector<ConvertedLyricChange> LyricChanges;
 		std::vector<ConvertedGoGoChange> GoGoChanges;
+		std::vector<std::pair<Beat, ParsedChartCommand>> ExtraCommands;
+		MeasureLayout Layout;
+		bool EndOnly = false;
 	};
 
 	struct ConvertedGoGoRange
 	{
 		Beat StartTime;
 		Beat EndTime;
+		b8 ImplicitEnd = false;
 	};
 
 	// TODO: Handle multi player tracks and branches ?!
@@ -623,7 +640,7 @@ namespace TJA
 		std::vector<ConvertedGoGoRange> GoGoRanges;
 	};
 
-	void ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands);
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands, std::string* error = nullptr);
 
 	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse);
 }

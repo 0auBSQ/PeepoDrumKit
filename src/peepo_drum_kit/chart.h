@@ -140,7 +140,7 @@ namespace PeepoDrumKit
 	}
 	constexpr bool IsNoteFlippable(NoteType v) { return FlipNote(v) != v; }
 
-	constexpr i32 DefaultBalloonPopCount(Beat beatDuration, i32 gridBarDivision) { return (beatDuration.Ticks / GetGridBeatSnap(gridBarDivision).Ticks); }
+	inline i32 DefaultBalloonPopCount(Beat beatDuration, i32 gridBarDivision) { return (beatDuration / GetGridBeatSnap(gridBarDivision)); }
 
 	enum class DifficultyType : u8
 	{
@@ -279,7 +279,7 @@ namespace PeepoDrumKit
 		b8 IsSelected;
 
 		constexpr Beat GetStart() const { return BeatTime; }
-		constexpr Beat GetEnd() const { return BeatTime + BeatDuration; }
+		Beat GetEnd() const { return BeatTime + BeatDuration; }
 
 	private:
 		char _pad[5];
@@ -287,7 +287,7 @@ namespace PeepoDrumKit
 	template <> constexpr std::string_view DisplayNameOfChartEvent<Note> = "Note";
 	template <> constexpr std::string_view DisplayNameOfLongChartEvent<Note> = "Long Note";
 
-	static_assert(sizeof(Note) == 40, "Accidentally introduced padding to Note struct (?)");
+	static_assert(sizeof(Note) == 64);
 
 	template <typename TEvent>
 	TEvent FallbackEvent = std::declval<TEvent>(); // Forbid usage unless specialized
@@ -396,9 +396,10 @@ namespace PeepoDrumKit
 		b8 IsSelected;
 		f32 ExpansionAnimationCurrent = 0.0f;
 		f32 ExpansionAnimationTarget = 1.0f;
+		b8 ImplicitEnd = false;
 
 		constexpr Beat GetStart() const { return BeatTime; }
-		constexpr Beat GetEnd() const { return BeatTime + BeatDuration; }
+		Beat GetEnd() const { return BeatTime + BeatDuration; }
 	};
 	template <> constexpr std::string_view DisplayNameOfChartEvent<GoGoRange> = "Go-Go Range";
 
@@ -453,6 +454,10 @@ namespace PeepoDrumKit
 		std::string CourseCreator;
 
 		Beat ImportedEndBeat = Beat::Zero();
+		size_t CommandsBeforeStart = 0;
+		std::vector<TJA::MeasureLayout> ImportedMeasures;
+		// Commands without editor lanes still have exact positions on export.
+		std::vector<std::pair<Beat, TJA::ParsedChartCommand>> ExtraCommands;
 		SortedTempoMap TempoMap;
 
 		// TODO: Have per-branch scroll speed changes (?)
@@ -513,6 +518,7 @@ namespace PeepoDrumKit
 
 		Time ChartDuration = {};
 		Time ImportedChartDuration = {};
+		Tempo ImportedBPM = FallbackTempo;
 		std::string ChartTitle;
 		std::map<std::string, std::string> ChartTitleLocalized; // (alphabetically) ordered
 		std::string ChartSubtitle;
@@ -565,11 +571,11 @@ namespace PeepoDrumKit
 		// NOTE: Time duration end is exclusive
 		inline Beat GetUsedBeatDuration(const ChartCourse& course) const
 		{
-			return Max(FindCourseMaxUsedBeat(course), GetCourseEndBeat(course) - Beat::FromTicks(1));
+			return Max(FindCourseMaxUsedBeat(course), GetCourseEndBeat(course));
 		}
 		inline Beat GetUsedBeatDurationFast(const ChartCourse& course) const
 		{
-			return Max(FindCourseMaxUsedBeatFast(course), GetCourseEndBeat(course) - Beat::FromTicks(1));
+			return Max(FindCourseMaxUsedBeatFast(course), GetCourseEndBeat(course));
 		}
 	};
 
@@ -606,7 +612,7 @@ namespace PeepoDrumKit
 	void DebugCompareCharts(const ChartProject& chartA, const ChartProject& chartB, DebugCompareChartsOnMessageFunc onMessageFunc);
 
 	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out);
-	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true);
+	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, std::string* error = nullptr);
 }
 
 namespace PeepoDrumKit
@@ -721,7 +727,7 @@ namespace PeepoDrumKit
 		inline b8 operator!=(const GenericMemberUnion& other) const { return !(*this == other); }
 	};
 
-	static_assert(sizeof(GenericMemberUnion) == 8);
+	static_assert(sizeof(GenericMemberUnion) == sizeof(Beat));
 
 	/// tuple-like GenericMember access definition
 
@@ -1458,7 +1464,7 @@ namespace PeepoDrumKit
 			return beat;
 		}
 		// do not end at note or barline if they are effect targets of the next event
-		Beat lastEffectBeat = Beat::FromTicks(-1);
+		Beat lastEffectBeat = -Beat::FromBeats(1);
 		if (ListHasNoteStaticEffects(list)) {
 			for (const auto& note : course.Notes_Normal) { // no sorted-by-end lists => need linear search for handling overlapping notes
 				auto beatHead = note.BeatTime;
@@ -1505,7 +1511,7 @@ namespace PeepoDrumKit
 			return beat;
 		}
 		// end at note or barline if they are effect targets of the current event
-		Beat firstEffectBeat = Beat::FromTicks(I32Max);
+		Beat firstEffectBeat = Beat::OpenEnd();
 		if (ListHasNoteStaticEffects(list)) {
 			for (const auto& note : course.Notes_Normal) { // no sorted-by-end lists => need linear search for handling overlapping notes
 				auto beatHead = note.BeatTime;
@@ -1521,7 +1527,7 @@ namespace PeepoDrumKit
 			}
 		}
 		if (ListHasBarlineStaticEffects(list)) {
-			Beat beatFirstBarline = Beat::FromTicks(I32Max);
+			Beat beatFirstBarline = Beat::OpenEnd();
 			course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 				{
 					if (!it.IsBar)
@@ -1547,7 +1553,7 @@ namespace PeepoDrumKit
 		assert(!ListIsItemEndBounded(list) && "Not for end-bounded events");
 		Beat beatStartNext = {};
 		if (!TryGet<GenericMember::Beat_Start>(course, list, index + 1, beatStartNext))
-			return Beat::FromTicks(I32Max);
+			return Beat::OpenEnd();
 		return GetLastEffectBeatBefore<false>(course, list, beatStartNext);
 	}
 }

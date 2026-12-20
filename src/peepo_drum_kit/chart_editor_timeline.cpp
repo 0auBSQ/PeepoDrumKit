@@ -1,4 +1,5 @@
 ﻿#include "chart_editor_timeline.h"
+#include "core_io.h"
 #include "chart_editor_undo.h"
 #include "chart_editor_theme.h"
 #include "chart_editor_i18n.h"
@@ -431,10 +432,10 @@ namespace PeepoDrumKit
 			if ((gridLineIndex++ % gridLineModToSkip) == 0)
 			{
 				if (timeIt >= minMaxVisibleTime.Min && timeIt <= minMaxVisibleTime.Max)
-					perGridFunc(ForEachGridLineData { timeIt, it.BarIndex, it.IsBar, it.Beat, it.Beat > chartBeatDuration });
+					perGridFunc(ForEachGridLineData { timeIt, it.BarIndex, it.IsBar, it.Beat, it.Beat >= chartBeatDuration });
 			}
 
-			if (timeIt >= minMaxVisibleTime.Max || (it.IsBar && it.Beat > chartBeatDuration))
+			if (timeIt >= minMaxVisibleTime.Max || (it.IsBar && it.Beat >= chartBeatDuration))
 				return ControlFlow::Break;
 			else
 				return ControlFlow::Fallthrough;
@@ -895,7 +896,7 @@ namespace PeepoDrumKit
 				if (thisLyric.Lyric.empty() && prevLyric != nullptr && !prevLyric->Lyric.empty())
 					continue;
 
-				const Beat nowBeat = (thisLyric.BeatTime <= chartBeatDuration) ? chartBeatDuration : Beat::FromTicks(I32Max);
+				const Beat nowBeat = (thisLyric.BeatTime <= chartBeatDuration) ? chartBeatDuration : Beat::OpenEnd();
 				const Time startTime = context.BeatToTime(thisLyric.BeatTime);
 				const Time endTime = context.BeatToTime(thisLyric.Lyric.empty() ? thisLyric.BeatTime : (nextLyric != nullptr) ? nextLyric->BeatTime : nowBeat);
 				if (endTime < visibleTime.Min || startTime > visibleTime.Max)
@@ -1367,78 +1368,41 @@ namespace PeepoDrumKit
 		static constexpr cstr clipboardTextHeader = "// PeepoDrumKit Clipboard";
 		static constexpr auto itemsToClipboardText = [](const std::vector<GenericListStructWithType>& inItems, Beat baseBeat) -> std::string
 		{
-			std::string out; out.reserve(512); out += clipboardTextHeader; out += '\n';
+			std::string out; out.reserve(512); out += clipboardTextHeader; out += " v2 beats\n";
 			for (const auto& item : inItems)
 			{
-				char buffer[256]; i32 bufferLength = 0;
+				const std::string start = (GetBeat(item) - baseBeat).ToString();
+				auto append = [&](std::string_view type, const std::string& fields)
+				{
+					out += type;
+					out += " { " + start + ", " + fields + " };\n";
+				};
+				const auto& data = item.Value.POD;
+				using ASCII::ToString;
 				switch (item.List)
 				{
-				case GenericList::TempoChanges:
-				{
-					const auto& in = item.Value.POD.Tempo;
-					bufferLength = sprintf_s(buffer, "Tempo { %d, %g };\n", (in.Beat - baseBeat).Ticks, in.Tempo.BPM);
-				} break;
+				case GenericList::TempoChanges: append("Tempo", ToString(data.Tempo.Tempo.BPM)); break;
 				case GenericList::SignatureChanges:
-				{
-					const auto& in = item.Value.POD.Signature;
-					bufferLength = sprintf_s(buffer, "TimeSignature { %d, %d, %d };\n", (in.Beat - baseBeat).Ticks, in.Signature.Numerator, in.Signature.Denominator);
-				} break;
+					append("TimeSignature", ToString(data.Signature.Signature.Numerator) + ", " + ToString(data.Signature.Signature.Denominator));
+					break;
 				case GenericList::Notes_Normal:
 				case GenericList::Notes_Expert:
 				case GenericList::Notes_Master:
-				{
-					const auto& in = item.Value.POD.Note;
-					bufferLength = sprintf_s(buffer, "Note { %d, %d, %d, %d, %g };\n", (in.BeatTime - baseBeat).Ticks, in.BeatDuration.Ticks, static_cast<i32>(in.Type), in.BalloonPopCount, in.TimeOffset.ToMS());
-				} break;
-				case GenericList::ScrollChanges:
-				{
-					const auto& in = item.Value.POD.Scroll;
-					bufferLength = sprintf_s(buffer, "ScrollSpeed { %d, %s };\n", (in.BeatTime - baseBeat).Ticks, in.ScrollSpeed.toString().c_str());
-				} break;
-				case GenericList::BarLineChanges:
-				{
-					const auto& in = item.Value.POD.BarLine;
-					bufferLength = sprintf_s(buffer, "BarLine { %d, %d };\n", (in.BeatTime - baseBeat).Ticks, in.IsVisible ? 1 : 0);
-				} break;
-				case GenericList::GoGoRanges:
-				{
-					const auto& in = item.Value.POD.GoGo;
-					bufferLength = sprintf_s(buffer, "GoGo { %d, %d };\n", (in.BeatTime - baseBeat).Ticks, in.BeatDuration.Ticks);
-				} break;
-				case GenericList::Lyrics:
-				{
-					// TODO: Properly handle escape characters (?)
-					const auto& in = item.Value.NonTrivial.Lyric;
-					out += "Lyric { ";
-					out += std::string_view(buffer, sprintf_s(buffer, "%d, ", (in.BeatTime - baseBeat).Ticks));
-					out += in.Lyric;
-					out += " };\n";
-				} break;
-				case GenericList::ScrollType:
-				{
-					const auto& in = item.Value.POD.ScrollType;
-					bufferLength = sprintf_s(buffer, "ScrollType { %d, %d };\n", (in.BeatTime - baseBeat).Ticks, in.Method);
-				} break;
-				case GenericList::JPOSScroll:
-				{
-					const auto& in = item.Value.POD.JPOSScroll;
-					bufferLength = sprintf_s(buffer, "JPOSScroll { %d, %s, %g };\n", (in.BeatTime - baseBeat).Ticks, in.Move.toString().c_str(), in.Duration);
-				} break;
+					append("Note", data.Note.BeatDuration.ToString() + ", " + std::to_string(static_cast<i32>(data.Note.Type)) +
+						", " + ToString(data.Note.BalloonPopCount) + ", " + ToString(data.Note.TimeOffset.ToMS()));
+					break;
+				case GenericList::ScrollChanges: append("ScrollSpeed", ToString(data.Scroll.ScrollSpeed)); break;
+				case GenericList::BarLineChanges: append("BarLine", data.BarLine.IsVisible ? "1" : "0"); break;
+				case GenericList::GoGoRanges: append("GoGo", data.GoGo.BeatDuration.ToString()); break;
+				case GenericList::Lyrics: append("Lyric", item.Value.NonTrivial.Lyric.Lyric); break;
+				case GenericList::ScrollType: append("ScrollType", std::to_string(static_cast<i32>(data.ScrollType.Method))); break;
+				case GenericList::JPOSScroll: append("JPOSScroll", ToString(data.JPOSScroll.Move) + ", " + ToString(data.JPOSScroll.Duration)); break;
 				case GenericList::Sudden:
-				{
-					const auto& in = item.Value.POD.Sudden;
-					bufferLength = sprintf_s(buffer, "Sudden { %d, %g, %g, %hhu };\n", (in.BeatTime - baseBeat).Ticks, in.AppearanceOffset.Seconds, in.MovementOffset.Seconds, in.HideRoll);
-				} break;
-				case GenericList::HiSpeedChanges:
-				{
-					const auto& in = item.Value.POD.HiSpeed;
-					bufferLength = sprintf_s(buffer, "HiSpeed { %d, %s };\n", (in.Beat - baseBeat).Ticks, in.HiSpeed.toString().c_str());
-				} break;
-				default: { assert(false); } break;
+					append("Sudden", ToString(data.Sudden.AppearanceOffset.Seconds) + ", " + ToString(data.Sudden.MovementOffset.Seconds) + ", " + std::to_string(data.Sudden.HideRoll));
+					break;
+				case GenericList::HiSpeedChanges: append("HiSpeed", ToString(data.HiSpeed.HiSpeed)); break;
+				default: assert(false); break;
 				}
-
-				if (bufferLength > 0)
-					out += std::string_view(buffer, bufferLength);
 			}
 
 			if (!out.empty() && out.back() == '\n')
@@ -1446,13 +1410,21 @@ namespace PeepoDrumKit
 
 			return out;
 		};
-		static constexpr auto itemsFromClipboatdText = [](std::string_view clipboardText) -> std::vector<GenericListStructWithType>
+		static constexpr auto itemsFromClipboardText = [](std::string_view clipboardText) -> std::vector<GenericListStructWithType>
 		{
 			std::vector<GenericListStructWithType> out;
 			if (!ASCII::StartsWith(clipboardText, clipboardTextHeader))
 				return out;
 
-			// TODO: Split and parse by ';' instead of '\n' (?)
+			i32 legacyTicks = 0;
+			if (!ASCII::StartsWith(clipboardText, "// PeepoDrumKit Clipboard v2 beats"))
+			{
+				const auto choice = Shell::ShowMessageBox("Was this copied from the 40,320-tick editor?\nYes = 40,320 per bar\nNo = 20,160 per bar (master)\nCancel = skip paste",
+					"Legacy clipboard timing", Shell::MessageBoxButtons::YesNoCancel, Shell::MessageBoxIcon::Question, ApplicationHost::GlobalState.NativeWindowHandle);
+				if (choice != Shell::MessageBoxResult::Yes && choice != Shell::MessageBoxResult::No) return out;
+				legacyTicks = choice == Shell::MessageBoxResult::Yes ? Beat::LegacyTicksPerBeat : 5040;
+			}
+			bool valid = true;
 			ASCII::ForEachLineInMultiLineString(clipboardText, false, [&](std::string_view line)
 			{
 				if (line.empty() || ASCII::StartsWith(line, "//"))
@@ -1478,20 +1450,28 @@ namespace PeepoDrumKit
 						const std::string_view beatSubStr = ASCII::Trim(itemParam.substr(0, commaIndex));
 						const std::string_view lyricSubStr = ASCII::Trim(itemParam.substr(commaIndex + sizeof(',')));
 
-						ASCII::TryParse(beatSubStr, newItemValue.BeatTime.Ticks);
+						valid &= Beat::TryParse(beatSubStr, newItemValue.BeatTime, legacyTicks);
 						newItemValue.Lyric = lyricSubStr;
 					}
 				}
 				else
 				{
-					struct { i32 I32; f32 F32; Complex CPX; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
+					Beat start{}, duration{};
+					struct { i32 I32; f32 F32; f64 F64; Complex CPX; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
 					ASCII::ForEachInCommaSeparatedList(itemParam, [&, paramIndex = 0](std::string_view v) mutable
 					{
 						if (paramIndex < ArrayCount(parsedParams))
 						{
 							if (v = ASCII::Trim(v); !v.empty())
 							{
+								if (paramIndex == 0 || (paramIndex == 1 && (itemType == "Note" || itemType == "GoGo")))
+								{
+									valid &= Beat::TryParse(v, paramIndex == 0 ? start : duration, legacyTicks);
+									++paramIndex;
+									return;
+								}
 								parsedParams[paramIndex].IsValidI32 = ASCII::TryParse(v, parsedParams[paramIndex].I32);
+								ASCII::TryParse(v, parsedParams[paramIndex].F64);
 								parsedParams[paramIndex].IsValidF32 = ASCII::TryParse(v, parsedParams[paramIndex].F32);
 								parsedParams[paramIndex].IsValidCPX = ASCII::TryParse(v, parsedParams[paramIndex].CPX);
 							}
@@ -1504,7 +1484,7 @@ namespace PeepoDrumKit
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::TempoChanges;
 						auto& newItemValue = newItem.Value.POD.Tempo;
 						newItemValue = TempoChange {};
-						newItemValue.Beat.Ticks = parsedParams[0].I32;
+						newItemValue.Beat = start;
 						newItemValue.Tempo.BPM = parsedParams[1].F32;
 					}
 					else if (itemType == "TimeSignature")
@@ -1512,27 +1492,28 @@ namespace PeepoDrumKit
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::SignatureChanges;
 						auto& newItemValue = newItem.Value.POD.Signature;
 						newItemValue = TimeSignatureChange {};
-						newItemValue.Beat.Ticks = parsedParams[0].I32;
+						newItemValue.Beat = start;
 						newItemValue.Signature.Numerator = parsedParams[1].I32;
 						newItemValue.Signature.Denominator = parsedParams[2].I32;
+						valid &= IsTimeSignatureSupported(newItemValue.Signature);
 					}
 					else if (itemType == "Note")
 					{
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::Notes_Normal;
 						auto& newItemValue = newItem.Value.POD.Note;
 						newItemValue = Note {};
-						newItemValue.BeatTime.Ticks = parsedParams[0].I32;
-						newItemValue.BeatDuration.Ticks = parsedParams[1].I32;
+						newItemValue.BeatTime = start;
+						newItemValue.BeatDuration = duration;
 						newItemValue.Type = static_cast<NoteType>(parsedParams[2].I32);
 						newItemValue.BalloonPopCount = parsedParams[3].I32;
-						newItemValue.TimeOffset = Time::FromMS(parsedParams[4].F32);
+						newItemValue.TimeOffset = Time::FromMS(parsedParams[4].F64);
 					}
 					else if (itemType == "ScrollSpeed")
 					{
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollChanges;
 						auto& newItemValue = newItem.Value.POD.Scroll;
 						newItemValue = ScrollChange {};
-						newItemValue.BeatTime.Ticks = parsedParams[0].I32;
+						newItemValue.BeatTime = start;
 						newItemValue.ScrollSpeed = parsedParams[1].CPX;
 					}
 					else if (itemType == "BarLine")
@@ -1540,7 +1521,7 @@ namespace PeepoDrumKit
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::BarLineChanges;
 						auto& newItemValue = newItem.Value.POD.BarLine;
 						newItemValue = BarLineChange {};
-						newItemValue.BeatTime.Ticks = parsedParams[0].I32;
+						newItemValue.BeatTime = start;
 						newItemValue.IsVisible = (parsedParams[1].I32 != 0);
 					}
 					else if (itemType == "GoGo")
@@ -1548,15 +1529,15 @@ namespace PeepoDrumKit
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::GoGoRanges;
 						auto& newItemValue = newItem.Value.POD.GoGo;
 						newItemValue = GoGoRange {};
-						newItemValue.BeatTime.Ticks = parsedParams[0].I32;
-						newItemValue.BeatDuration.Ticks = parsedParams[1].I32;
+						newItemValue.BeatTime = start;
+						newItemValue.BeatDuration = duration;
 					}
 					else if (itemType == "ScrollType")
 					{
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollType;
 						auto& newItemValue = newItem.Value.POD.ScrollType;
 						newItemValue = ScrollType{};
-						newItemValue.BeatTime.Ticks = parsedParams[0].I32;
+						newItemValue.BeatTime = start;
 						newItemValue.Method = static_cast<ScrollMethod>(parsedParams[1].I32);
 					}
 					else if (itemType == "JPOSScroll")
@@ -1564,7 +1545,7 @@ namespace PeepoDrumKit
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::JPOSScroll;
 						auto& newItemValue = newItem.Value.POD.JPOSScroll;
 						newItemValue = JPOSScrollChange{};
-						newItemValue.BeatTime.Ticks = parsedParams[0].I32;
+						newItemValue.BeatTime = start;
 						newItemValue.Move = parsedParams[1].CPX;
 						newItemValue.Duration = parsedParams[2].F32;
 					}
@@ -1573,9 +1554,9 @@ namespace PeepoDrumKit
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::Sudden;
 						auto& newItemValue = newItem.Value.POD.Sudden;
 						newItemValue = SuddenChange{};
-						newItemValue.BeatTime.Ticks = parsedParams[0].I32;
-						newItemValue.AppearanceOffset = Time::FromSec(parsedParams[1].F32);
-						newItemValue.MovementOffset = Time::FromSec(parsedParams[2].F32);
+						newItemValue.BeatTime = start;
+						newItemValue.AppearanceOffset = Time::FromSec(parsedParams[1].F64);
+						newItemValue.MovementOffset = Time::FromSec(parsedParams[2].F64);
 						newItemValue.HideRoll = parsedParams[3].I32;
 					}
 					else if (itemType == "HiSpeed")
@@ -1583,7 +1564,7 @@ namespace PeepoDrumKit
 						auto& newItem = out.emplace_back(); newItem.List = GenericList::HiSpeedChanges;
 						auto& newItemValue = newItem.Value.POD.HiSpeed;
 						newItemValue = HiSpeedChange{};
-						newItemValue.Beat.Ticks = parsedParams[0].I32;
+						newItemValue.Beat = start;
 						newItemValue.HiSpeed = parsedParams[1].CPX;
 					}
 #if PEEPO_DEBUG
@@ -1591,6 +1572,7 @@ namespace PeepoDrumKit
 #endif
 				}
 			});
+			if (!valid) out.clear();
 			return out;
 		};
 		static constexpr auto copyAllSelectedItems = [](const ChartCourse& course) -> std::vector<GenericListStructWithType>
@@ -1611,10 +1593,10 @@ namespace PeepoDrumKit
 		};
 		static constexpr auto findBaseBeat = [](const std::vector<GenericListStructWithType>& items)
 		{
-			Beat minBase = Beat::FromTicks(I32Max);
+			Beat minBase = Beat::OpenEnd();
 			for (const auto& item : items)
 				minBase = Min(GetBeat(item), minBase);
-			return (minBase.Ticks != I32Max) ? minBase : Beat::Zero();
+			return !minBase.IsOpenEnd() ? minBase : Beat::Zero();
 		};
 
 		ChartCourse& course = *context.ChartSelectedCourse;
@@ -1649,7 +1631,7 @@ namespace PeepoDrumKit
 		} break;
 		case ClipboardAction::Paste:
 		{
-			std::vector<GenericListStructWithType> clipboardItems = itemsFromClipboatdText(Gui::GetClipboardTextView());
+			std::vector<GenericListStructWithType> clipboardItems = itemsFromClipboardText(Gui::GetClipboardTextView());
 			if (!clipboardItems.empty())
 			{
 				const Beat baseBeat = FloorBeatToCurrentGrid(context.GetCursorBeat()) - findBaseBeat(clipboardItems);
@@ -1847,8 +1829,7 @@ namespace PeepoDrumKit
 		if (TimeSignature v; !r.keepEventValue && TryGet<GenericMember::TimeSignature_V>(item, v)) {
 			if (std::abs(r.ratioBeat[0]) != std::abs(r.ratioBeat[1])) {
 				const auto denomOrig = v.Denominator;
-				v.Numerator *= std::abs(r.ratioBeat[0]);
-				v.Denominator *= std::abs(r.ratioBeat[1]);
+				v = SignatureFromDuration(v.GetDurationPerBar() * std::abs(r.ratioBeat[0]) / std::abs(r.ratioBeat[1]));
 				v.Simplify(denomOrig); // use original denominator if possible
 				changed = true;
 			}
@@ -1876,7 +1857,7 @@ namespace PeepoDrumKit
 				|| ((r.byTempo || r.keepTimePos) && Sign(ratioParam[0]) * Sign(ratioParam[1]) < 0) // flip sign when BPM does
 				) {
 				Beat beatPerBar = abs(v.GetDurationPerBar());
-				Beat beatEffectPre = (beatPerBar == Beat::Zero()) ? beatMin : beatMin + std::floor((beatSplit - beatMin) / beatPerBar) * beatPerBar;
+				Beat beatEffectPre = (beatPerBar == Beat::Zero()) ? beatMin : beatMin + FloorBeatToGrid(beatSplit - beatMin, beatPerBar);
 
 				// /|| - - - - //| - - - - /| - - - - /|| -> process as usual; no fragmenting
 				if (beatEffectPre != beatSplit) {
@@ -1888,14 +1869,14 @@ namespace PeepoDrumKit
 						SetBeat(beatEffectPre, get<0>(res.back()));
 					}
 					// -> /|| - - - - /|| - - -//| - / - - | - - /(||), (||): mid-measure time sig change (unspecified behavior on defined measure)
-					TimeSignature vPre = { Sign(v) * (beatSplit - beatEffectPre).Ticks, Beat::FromBars(1).Ticks };
+					TimeSignature vPre = SignatureFromDuration(beatSplit - beatEffectPre, Sign(v));
 					vPre.Simplify(v.Denominator);
 					TrySet<GenericMember::TimeSignature_V>(get<0>(res.back()), vPre);
 					// -> /|| - - - - /|| - - -//|| - / - - - | - /(||)
 					res.emplace_back(item, Beat::Zero(), true);
 					SetBeat(beatSplit, get<0>(res.back()));
 					// -> /|| - - - - /|| - - -//|| - /| - | - | - | - /||
-					TimeSignature vPost = { Sign(v) * (beatEffectPre + beatPerBar - beatSplit).Ticks, Beat::FromBars(1).Ticks };
+					TimeSignature vPost = SignatureFromDuration(beatEffectPre + beatPerBar - beatSplit, Sign(v));
 					vPost.Simplify(v.Denominator);
 					TrySet<GenericMember::TimeSignature_V>(get<0>(res.back()), vPost);
 					if (Beat beatEffectPost = beatEffectPre + beatPerBar; beatEffectPost < beatMax) {
@@ -1962,7 +1943,7 @@ namespace PeepoDrumKit
 		if (TimeSignature vX, vY; !keepTimeSignature && TryGet<GenericMember::TimeSignature_V>(itemX, vX) && TryGet<GenericMember::TimeSignature_V>(itemY, vY)) {
 			if (Sign(vX) * Sign(vY) >= 0) { // only zero or same-direction time sigs are mergeable
 				Beat beatPerBarX = abs(vX.GetDurationPerBar()), beatPerBarY = abs(vY.GetDurationPerBar());
-				Beat beatEffectPre = (beatPerBarX == Beat::Zero()) ? beatMinX : beatMinX + std::floor((beatMid - beatMinX) / beatPerBarX) * beatPerBarX;
+				Beat beatEffectPre = (beatPerBarX == Beat::Zero()) ? beatMinX : beatMinX + FloorBeatToGrid(beatMid - beatMinX, beatPerBarX);
 				TimeSignature vPre = vX;
 
 				// /|| - - - - /| - - -//|| - - /| - - /||, ||: time sig change, |: measure border, -: beat, //: merge, /: wanted measure border
@@ -1975,11 +1956,11 @@ namespace PeepoDrumKit
 					SetBeat(beatEffectPre, res.back());
 				}
 				if (beatEffectPre != beatMinX) {
-					vPre = { Sign(vX) * (beatMid - std::max(beatMinX, beatEffectPre)).Ticks, Beat::FromBars(1).Ticks };
+					vPre = SignatureFromDuration(beatMid - std::max(beatMinX, beatEffectPre), Sign(vX));
 					vPre.Simplify(vX.Denominator);
 				}
 				// -> /|| - - - - /|| - - -//- - /| - - /(||)
-				TimeSignature vMerged = (vPre + vY).GetSimplified(vX.Denominator);
+				TimeSignature vMerged = SignatureFromDuration(vPre.GetDurationPerBar() + vY.GetDurationPerBar()).GetSimplified(vX.Denominator);
 				TrySet<GenericMember::TimeSignature_V>(res.back(), vMerged);
 				if (vMerged == vX && std::size(res) > 1)
 					res.pop_back();
@@ -2086,9 +2067,11 @@ namespace PeepoDrumKit
 		{
 			auto& row = rows[EnumToIndex(item.List)];
 			const Beat start = GetBeat(item);
-			if (start < Beat::Zero() || start.Ticks == I32Max)
+			if (start < Beat::Zero() || start.IsOpenEnd())
 				return true;
+			if (item.List == GenericList::SignatureChanges && !IsTimeSignatureSupported(item.Value.POD.Signature.Signature)) return true;
 			const Beat end = start + GetBeatDuration(item);
+			if ((item.List == GenericList::GoGoRanges || (IsNotesList(item.List) && IsLongNote(item.Value.POD.Note.Type))) && end <= start) return true;
 			if (row.Overlaps(start, end, ListIsStartAfterLastEndRequired(item.List)))
 				return true;
 			row.Destinations.emplace(start, end);
@@ -2122,9 +2105,9 @@ namespace PeepoDrumKit
 			return;
 
 		ChartCourse& course = *context.ChartSelectedCourse;
-		auto canApplyTransform = [&](const ScaleChartItemRatios& ratios, const auto& removed, const auto& added)
+		auto canApplyTransform = [&](const auto& removed, const auto& added)
 		{
-			if (ratios.quantizeItem && HasQuantizeConflict(course, removed, added))
+			if (HasQuantizeConflict(course, removed, added))
 			{
 				QuantizeConflictTimeRemaining = 2.5f;
 				return false;
@@ -2247,7 +2230,7 @@ namespace PeepoDrumKit
 						Beat nowBeatDuration = scale(origBeatDuration, Beat::Zero(), r.ratioBeatAbs);
 						if (r.quantizeItem)
 							nowBeatDuration = RoundBeatToCurrentGrid(nowBeat + nowBeatDuration) - nowBeat;
-						SetBeatDuration(Max(Beat::FromTicks(1), nowBeatDuration), itemToAdd);
+						SetBeatDuration(nowBeatDuration, itemToAdd);
 						if (r.reverseBeat)
 							SetBeat(nowBeat -= nowBeatDuration, itemToAdd);
 					}
@@ -2286,7 +2269,7 @@ namespace PeepoDrumKit
 				for (auto& idx : idxItemsToAlignToStart)
 					SetBeat(minBeatBefore, itemsToAdd[idx]);
 
-				if (!canApplyTransform(r, itemsToRemove, itemsToAdd))
+				if (!canApplyTransform(itemsToRemove, itemsToAdd))
 					return;
 				if (r.reverseBeat)
 					context.Undo.Execute<Commands::RemoveThenAddMultipleGenericItems_ReverseItems>(&course, std::move(itemsToRemove), std::move(itemsToAdd));
@@ -2362,7 +2345,7 @@ namespace PeepoDrumKit
 						const Beat beatMinPst = origBeatMin;
 						const Beat beatMaxPst = std::min(firstBeat, origBeatMax);
 						const Beat beatMinFtr = scaleBeatAfter(std::max(latestBeat, origBeatMin));
-						const Beat beatMaxFtr = (origBeatMax.Ticks >= I32Max) ? origBeatMax : scaleBeatAfter(origBeatMax); // for endless events
+						const Beat beatMaxFtr = origBeatMax.IsOpenEnd() ? origBeatMax : scaleBeatAfter(origBeatMax); // for endless events
 
 						// reverse: move s₄ to effective first beat
 						Beat beatMinFtrMoved = beatMinFtr;
@@ -2383,7 +2366,7 @@ namespace PeepoDrumKit
 
 						if (hasPresent) {
 							auto maxSidePrs = RangeSide::Present;
-							// Only snap endpoints inside the range. An open-ended event uses I32Max for its end.
+							// Only snap endpoints inside the range.
 							const Beat roundedBeatMin = r.quantizeItem && origBeatMin >= firstBeat ? RoundBeatToCurrentGrid(origBeatMin) : origBeatMin;
 							const Beat roundedBeatMax = r.quantizeItem && origBeatMax <= latestBeat ? RoundBeatToCurrentGrid(origBeatMax) : origBeatMax;
 							Beat beatHeadPrs = scaleBeatIn(std::max(firstBeat, roundedBeatMin));
@@ -2436,7 +2419,7 @@ namespace PeepoDrumKit
 									{
 										auto duration = end - head;
 										SetBeat(reverse ? end : head, item);
-										SetBeatDuration(Max(Beat::FromTicks(1), beatDurationI = (reverse ? -duration : duration)), item);
+										SetBeatDuration(beatDurationI = (reverse ? -duration : duration), item);
 									});
 								});
 							std::move(begin(fragments), end(fragments), std::back_insert_iterator(itemToAdd));
@@ -2500,7 +2483,7 @@ namespace PeepoDrumKit
 						if (Beat beat = GetBeat(it); beat < Beat::Zero()) {
 							SetBeat(Beat::Zero(), it);
 							if (Beat beatDuration = GetBeatDuration(it); beatDuration > Beat::Zero())
-								SetBeatDuration(Max(Beat::FromTicks(1), beatDuration - (Beat::Zero() - beat)), it);
+								SetBeatDuration(beatDuration + beat, it);
 							if (auto [hasTimeDuration, timeDuration] = GetTimeDuration(it); hasTimeDuration) {
 								const Time zeroTime = context.BeatToTime(Beat::Zero());
 								const Time startTime = context.BeatToTime(beat);
@@ -2510,7 +2493,7 @@ namespace PeepoDrumKit
 					}
 				}
 
-				if (!canApplyTransform(r, itemsToRemove, itemsToAdd))
+				if (!canApplyTransform(itemsToRemove, itemsToAdd))
 					return;
 				std::pair selectedRange = { &context.RangeSelection.Start, &context.RangeSelection.End };
 				std::pair newRange = { minBeatAfter, maxBeatAfter };
@@ -2537,11 +2520,7 @@ namespace PeepoDrumKit
 			GridDivisionInput = CurrentGridBarDivision;
 
 		Gui::SetNextItemWidth(width);
-		const b8 unsupported = !IsTimeSignatureSupported({ 1, CurrentGridBarDivision });
-		if (unsupported)
-			Gui::PushStyleColor(ImGuiCol_Text, TimelineItemTextColorWarning);
 		const b8 edited = Gui::DragInt(label, &GridDivisionInput, 0.25f, 1, MaxGridBarDivision, "1 / %d");
-		Gui::PopStyleColor(unsupported);
 		if (Gui::IsItemBeingEditedAsText())
 		{
 			Regions.Window.IsFocused = false;
@@ -3227,17 +3206,12 @@ namespace PeepoDrumKit
 
 					if (Gui::GetIO().KeyShift && context.RangeSelection.IsActiveAndHasEnd())
 					{
-						const Beat startTick = RoundBeatToCurrentGrid(context.RangeSelection.GetMin());
-						const Beat endTick = RoundBeatToCurrentGrid(context.RangeSelection.GetMax());
+						const Beat first = RoundBeatToCurrentGrid(context.RangeSelection.GetMin());
+						const Beat last = RoundBeatToCurrentGrid(context.RangeSelection.GetMax());
 						const Beat beatPerNote = GetGridBeatSnap(CurrentGridBarDivision);
-						const i32 maxExpectedNoteCountToAdd = ((endTick - startTick).Ticks / beatPerNote.Ticks) + 1;
-
 						std::vector<Note> newNotesToAdd;
-						newNotesToAdd.reserve(maxExpectedNoteCountToAdd);
-
-						for (i32 i = 0; i < maxExpectedNoteCountToAdd; i++)
+						for (Beat beatForThisNote = first; beatForThisNote <= last; beatForThisNote += beatPerNote)
 						{
-							const Beat beatForThisNote = Beat(Min(startTick, endTick).Ticks + (i * beatPerNote.Ticks));
 							if (notes.TryFindOverlappingBeat(beatForThisNote, beatForThisNote) == nullptr)
 							{
 								Note& newNote = newNotesToAdd.emplace_back();
@@ -3990,7 +3964,12 @@ namespace PeepoDrumKit
 				const u32 gridSnapLineColor = Gui::ColorU32WithAlpha(
 					gridColorHex,
 					GridSnapLineAnimationCurrent);
-				for (Beat beatIt = ClampBot(minVisibleBeat, Beat::Zero()); beatIt <= ClampTop(maxVisibleBeat, context.GetUsedBeatDurationFast()); beatIt += gridBeatSnap)
+				const Beat first = Max(minVisibleBeat, Beat::Zero());
+				const Beat last = Min(maxVisibleBeat, context.GetUsedBeatDurationFast());
+				// Skip subpixel grid lines without changing the snapping step.
+				const i32 lineBudget = Max(1, static_cast<i32>(Regions.Content.GetWidth()) * 2);
+				const i64 stride = Max<i64>(1, i64((last - first) / gridBeatSnap) / lineBudget + 1);
+				for (Beat beatIt = first; beatIt <= last; beatIt += gridBeatSnap * stride)
 				{
 					const vec2 screenSpaceTL = LocalToScreenSpace(vec2(Camera.TimeToLocalSpaceX(context.BeatToTime(beatIt)), 0.0f));
 					DrawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, Regions.Content.GetHeight()), gridSnapLineColor);

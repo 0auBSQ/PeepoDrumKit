@@ -219,7 +219,7 @@ namespace TJA
 			{
 				Token& newToken = outTokens.emplace_back();
 				newToken.Type = TokenType::EmptyLine;
-				newToken.LineIndex = static_cast<i16>(lineIndex);
+				newToken.LineIndex = static_cast<i32>(lineIndex);
 				newToken.Line = lineTrimmed;
 			}
 			else
@@ -232,7 +232,7 @@ namespace TJA
 				{
 					Token& newToken = outTokens.emplace_back();
 					newToken.Type = TokenType::Unknown;
-					newToken.LineIndex = static_cast<i16>(lineIndex);
+					newToken.LineIndex = static_cast<i32>(lineIndex);
 					newToken.Line = lineTrimmed;
 
 					if (lineTrimmed[0] == '#')
@@ -286,7 +286,7 @@ namespace TJA
 				{
 					Token& newCommentToken = outTokens.emplace_back();
 					newCommentToken.Type = TokenType::Comment;
-					newCommentToken.LineIndex = static_cast<i16>(lineIndex);
+					newCommentToken.LineIndex = static_cast<i32>(lineIndex);
 					newCommentToken.Line = lineTrimmed;
 					newCommentToken.ValueString = ASCII::Trim(lineCommentSplit.CommentSuffix.substr(sizeof('/') * 2));
 				}
@@ -351,7 +351,7 @@ namespace TJA
 			if (f32 v; ASCII::TryParse(in, v)) { *out = FromPercent(v); return true; }
 			return false;
 		};
-		static constexpr auto tryParseTimeSignature = [](std::string_view in, TimeSignature* out) -> b8
+		static const auto tryParseTimeSignature = [](std::string_view in, TimeSignature* out) -> b8
 		{
 			const size_t splitIndex = in.find_first_of("/");
 			if (splitIndex == std::string_view::npos)
@@ -359,7 +359,31 @@ namespace TJA
 
 			const std::string_view inNum = ASCII::Trim(in.substr(0, splitIndex));
 			const std::string_view inDen = ASCII::Trim(in.substr(splitIndex + 1));
-			if (i32 outNum, outDen; ASCII::TryParse(inNum, outNum) && ASCII::TryParse(inDen, outDen) && outDen != 0) {
+			// Some charts use decimal components, even with many leading zeroes.
+			// Cancel their decimal places as integers, without passing through float.
+			if (in.find('.') != in.npos)
+			{
+				auto decimal = [](std::string_view text, Beat& value)
+				{
+					if (text.empty() || text.size() > 128) return false;
+					std::string digits, scale = "1";
+					bool point = false;
+					for (char c : text)
+					{
+						if (c == '.' && !point) { point = true; continue; }
+						if (c == '-' && digits.empty() && !point) { digits += c; continue; }
+						if (c < '0' || c > '9') return false;
+						digits += c;
+						if (point) scale += '0';
+					}
+					return Beat::TryParse(digits + "/" + scale, value) && value != Beat::Zero();
+				};
+				Beat num{}, den{};
+				if (!decimal(inNum, num) || !decimal(inDen, den)) return false;
+				*out = SignatureFromDuration(num.Ratio(den) * 4);
+				return IsTimeSignatureSupported(*out);
+			}
+			if (i32 outNum, outDen; ASCII::TryParse(inNum, outNum) && ASCII::TryParse(inDen, outDen) && outNum != 0 && outNum != I32Min && outDen != 0 && outDen != I32Min) {
 				*out = TimeSignature(outNum, outDen);
 				return true;
 			} else {
@@ -464,7 +488,7 @@ namespace TJA
 			return false;
 		};
 
-		static constexpr auto validateEndOfMeasureNoteCount = [](i32 noteCountAtEndOfMeasure, i32 lineIndex, ErrorList& outErrors)
+		static constexpr auto validateEndOfMeasureNoteCount = [](size_t noteCountAtEndOfMeasure, i32 lineIndex, ErrorList& outErrors)
 		{
 			if (noteCountAtEndOfMeasure <= 1)
 				return;
@@ -485,11 +509,13 @@ namespace TJA
 
 		ParsedTJA outTJA = {};
 
-		i32 currentMeasureNoteCount = 0;
+		size_t currentMeasureNoteCount = 0;
+		i32 pendingMeterLine = -1;
 		b8 currentlyBetweenFirstCommandAndEnd = false;
 		b8 currentlyBetweenChartStartAndEnd = false;
 		b8 currentlyBetweenGoGoStartAndEnd = false;
 		b8 currentlyInBetweenMeasure = false;
+		b8 lastNoteUnsupported = false;
 		Complex cachedScrollSpeed = Complex(1.f, 0.f);
 		Complex cachedHiSpeed = Complex(1.f, 0.f);
 
@@ -532,7 +558,7 @@ namespace TJA
 
 		for (const Token& token : tokens)
 		{
-			const i16 lineIndex = token.LineIndex;
+			const i32 lineIndex = token.LineIndex;
 			switch (token.Type)
 			{
 			case TokenType::Unknown:
@@ -754,6 +780,8 @@ namespace TJA
 						else if (out.START_PLAYERSIDE > out.STYLE)
 							outErrors.Push(lineIndex, "The player side '%.*s' is invalid in %d-player mode", FmtStrViewArgs(in), out.STYLE);
 
+						lastNoteUnsupported = false;
+						course->BeforeStart = course->ChartCommands.size();
 						course->HasChart = true;
 						currentlyBetweenChartStartAndEnd = true;
 					} break;
@@ -769,7 +797,7 @@ namespace TJA
 						if (currentlyBetweenGoGoStartAndEnd)
 						{
 							outErrors.Push(lineIndex, "Missing #GOGOEND command");
-							pushChartCommand(ParsedChartCommandType::GoGoEnd);
+							pushChartCommand(ParsedChartCommandType::GoGoEnd).Param.ImplicitEnd = true;
 							currentlyBetweenGoGoStartAndEnd = false;
 						}
 
@@ -781,6 +809,7 @@ namespace TJA
 #endif
 							validateEndOfMeasureNoteCount(currentMeasureNoteCount, lineIndex, outErrors);
 							currentMeasureNoteCount = 0;
+							pendingMeterLine = -1;
 							currentlyInBetweenMeasure = false;
 						}
 
@@ -792,16 +821,14 @@ namespace TJA
 					} break;
 					case Key::Chart_MEASURE:
 					{
-						if (currentlyInBetweenMeasure)
-							outErrors.Push(lineIndex, "Time signature changes in the middle of a measure takes effects at unspecified measure");
+						// After the last symbol, a change before the comma is at the next bar.
+						if (currentMeasureNoteCount > 0) pendingMeterLine = lineIndex;
 						if (TimeSignature sig; !tryParseTimeSignature(in, &sig)) {
 							outErrors.Push(lineIndex, "Invalid time signature '%.*s'", FmtStrViewArgs(in));
 						} else {
-							pushChartCommand(ParsedChartCommandType::ChangeTimeSignature).Param.ChangeTimeSignature.Value = sig;
-
-							// NOTE: Just a limitation of the fixed point Beat implementation, arguably not a problem with the file itself..?
-							if (!IsTimeSignatureSupported(sig))
-								outErrors.Push(lineIndex, "Unsupported time signature denominator '%.*s'", FmtStrViewArgs(in));
+							auto& change = pushChartCommand(ParsedChartCommandType::ChangeTimeSignature);
+							change.Param.ChangeTimeSignature.Value = sig;
+							if (in.find('.') != in.npos) change.Param.RawLine = in;
 						}
 					} break;
 					case Key::Chart_BPMCHANGE:
@@ -824,7 +851,7 @@ namespace TJA
 					{
 						if (currentlyBetweenGoGoStartAndEnd) {
 							outErrors.Push(lineIndex, "Missing #GOGOEND command; inserting one");
-							pushChartCommand(ParsedChartCommandType::GoGoEnd);
+							pushChartCommand(ParsedChartCommandType::GoGoEnd).Param.ImplicitEnd = true;
 						}
 
 						pushChartCommand(ParsedChartCommandType::GoGoStart);
@@ -833,7 +860,10 @@ namespace TJA
 					case Key::Chart_GOGOEND:
 					{
 						if (!currentlyBetweenGoGoStartAndEnd)
-							outErrors.Push(lineIndex, "Missing #GOGOSTART command; ignored");
+						{
+							outErrors.Push(lineIndex, "Missing #GOGOSTART command");
+							pushChartCommand(ParsedChartCommandType::Unknown).Param.RawLine = "#GOGOEND";
+						}
 						else
 							pushChartCommand(ParsedChartCommandType::GoGoEnd);
 						currentlyBetweenGoGoStartAndEnd = false;
@@ -1032,9 +1062,21 @@ namespace TJA
 							outErrors.Push(lineIndex, "Invalid hispeed factor '%.*s'", FmtStrViewArgs(in));
 						pushChartCommand(ParsedChartCommandType::ChangeHiSpeed).Param.ChangeHiSpeed.Value = cachedHiSpeed;
 					} break;
-					case Key::Chart_Unknown: { outErrors.Push(lineIndex, "Unknown command '%.*s'", FmtStrViewArgs(token.KeyString)); } break;
+					case Key::Chart_BARLINE:
+					case Key::Chart_GAMETYPE:
+					case Key::Chart_Unknown:
+					{
+						if (token.Key == Key::Chart_Unknown)
+							outErrors.Push(lineIndex, "Unknown command '%.*s'", FmtStrViewArgs(token.KeyString));
+						if (currentlyBetweenChartStartAndEnd)
+						{
+							auto& raw = pushChartCommand(ParsedChartCommandType::Unknown).Param.RawLine;
+							raw = "#" + std::string(token.KeyString);
+							if (!in.empty()) raw += " " + std::string(in);
+						}
+					} break;
 					case Key::Chart_Invalid: { outErrors.Push(lineIndex, "Invalid command '%.*s'", FmtStrViewArgs(token.KeyString)); } break;
-					default: { assert(!"Unhandled Key::Chart_ switch case despite (Key::Chart_First to Key::Chart_Last) range check"); } break;
+					default: { outErrors.Push(lineIndex, "Unrecognized chart command"); } break;
 					}
 				}
 				else
@@ -1063,6 +1105,7 @@ namespace TJA
 							validateEndOfMeasureNoteCount(currentMeasureNoteCount, lineIndex, outErrors);
 
 							currentMeasureNoteCount = 0;
+							pendingMeterLine = -1;
 							currentlyInBetweenMeasure = false;
 							break;
 						} else if (ASCII::IsWhitespace(c)) { // Whitespaces are ignore in TaikoJiro, especially must be ignored in GAME:Jube
@@ -1071,11 +1114,25 @@ namespace TJA
 								hasSpaces = true;
 							}
 						} else {
-							// NOTE: Treating unknown note types as empty spaces makes the most sense because that way timing won't be messed up 
-							//		 in case it's somehow a genuine note that just happens to be unsupported by this parser (?)
+							if (pendingMeterLine >= 0)
+							{
+								outErrors.Push(pendingMeterLine, "Time signature changes inside a measure are ambiguous");
+								pendingMeterLine = -1;
+							}
+							// Keep unsupported notes as rests so later symbols keep their timing.
 							NoteType parsedNoteTypeOrNone = NoteType::None;
 							if (!tryParseNoteTypeChar(c, &parsedNoteTypeOrNone))
+							{
 								outErrors.Push(lineIndex, "Unknown note type '%c'", c);
+								lastNoteUnsupported = true;
+							}
+							else if (parsedNoteTypeOrNone != NoteType::None)
+							{
+								// Its end marker must not extend the preceding supported note.
+								if (lastNoteUnsupported && parsedNoteTypeOrNone == NoteType::End_BalloonOrDrumroll)
+									parsedNoteTypeOrNone = NoteType::None;
+								lastNoteUnsupported = false;
+							}
 
 							newCommand.Param.MeasureNotes.Notes.push_back(parsedNoteTypeOrNone);
 							currentMeasureNoteCount++;
@@ -1216,15 +1273,15 @@ namespace TJA
 			for (const auto& [locale, val] : inContent.Metadata.SUBTITLE_localized)
 				appendSuffixedPropertyLine(out, Key::Main_SUBTITLE_localized, locale, val);
 		}
-		appendProperyLine(out, Key::Main_BPM, std::string_view(buffer, sprintf_s(buffer, "%g", inContent.Metadata.BPM.BPM))); // Better to be explicit
+		appendProperyLine(out, Key::Main_BPM, ASCII::ToString(inContent.Metadata.BPM.BPM)); // Better to be explicit
 		if (shouldEmitMainMetadata(&ParsedMainMetadata::WAVE))
 			appendProperyLine(out, Key::Main_WAVE, inContent.Metadata.WAVE);
 		if (shouldEmitMainMetadata(&ParsedMainMetadata::PREIMAGE))
 			appendProperyLine(out, Key::Main_PREIMAGE, inContent.Metadata.PREIMAGE);
 		if (shouldEmitMainMetadata(&ParsedMainMetadata::WAVE, &ParsedMainMetadata::OFFSET)) // Better to be explicit if `WAVE:` is given
-			appendProperyLine(out, Key::Main_OFFSET, std::string_view(buffer, sprintf_s(buffer, "%g", inContent.Metadata.OFFSET.Seconds)));
+			appendProperyLine(out, Key::Main_OFFSET, ASCII::ToString(inContent.Metadata.OFFSET.Seconds));
 		if (shouldEmitMainMetadata(&ParsedMainMetadata::DEMOSTART))
-			appendProperyLine(out, Key::Main_DEMOSTART, std::string_view(buffer, sprintf_s(buffer, "%g", inContent.Metadata.DEMOSTART.Seconds)));
+			appendProperyLine(out, Key::Main_DEMOSTART, ASCII::ToString(inContent.Metadata.DEMOSTART.Seconds));
 		// if (shouldEmitMainMetadata(&ParsedMainMetadata::GENRE))
 		// 	appendProperyLine(out, Key::Main_GENRE, inContent.Metadata.GENRE);
 		// if (shouldEmitMainMetadata(&ParsedMainMetadata::SCOREMODE))
@@ -1352,15 +1409,26 @@ namespace TJA
 
 			appendLine(out, "");
 
+			size_t beforeStart = 0;
+			while (beforeStart < course.BeforeStart && beforeStart < course.ChartCommands.size())
+			{
+				const auto type = course.ChartCommands[beforeStart].Type;
+				if (type != ParsedChartCommandType::BMScroll && type != ParsedChartCommandType::HBScroll && type != ParsedChartCommandType::NMScroll) break;
+				appendCommandLine(out, type == ParsedChartCommandType::BMScroll ? Key::Chart_BMSCROLL :
+					type == ParsedChartCommandType::HBScroll ? Key::Chart_HBSCROLL : Key::Chart_NMSCROLL, "");
+				++beforeStart;
+			}
 			if (course.Metadata.STYLE <= 1)
 				appendCommandLine(out, Key::Chart_START, "");
 			else
 				appendCommandLine(out, Key::Chart_START, "P" + std::to_string(course.Metadata.START_PLAYERSIDE));
 
-			for (const ParsedChartCommand& command : course.ChartCommands)
+			for (size_t i = beforeStart; i < course.ChartCommands.size(); ++i)
 			{
+				const auto& command = course.ChartCommands[i];
 				switch (command.Type)
 				{
+				case ParsedChartCommandType::Unknown: { appendLine(out, command.Param.RawLine); } break;
 				case ParsedChartCommandType::MeasureNotes:
 				{
 					for (const NoteType note : command.Param.MeasureNotes.Notes)
@@ -1375,19 +1443,19 @@ namespace TJA
 				case ParsedChartCommandType::MeasureEnd: { appendLine(out, ","); } break;
 				case ParsedChartCommandType::ChangeTimeSignature:
 				{
-					appendCommandLine(out, Key::Chart_MEASURE, std::string_view(buffer, sprintf_s(buffer, "%d/%d", command.Param.ChangeTimeSignature.Value.Numerator, command.Param.ChangeTimeSignature.Value.Denominator)));
+					appendCommandLine(out, Key::Chart_MEASURE, command.Param.RawLine.empty() ? command.Param.ChangeTimeSignature.Value.ToString() : command.Param.RawLine);
 				} break;
 				case ParsedChartCommandType::ChangeTempo:
 				{
-					appendCommandLine(out, Key::Chart_BPMCHANGE, std::string_view(buffer, sprintf_s(buffer, "%g", command.Param.ChangeTempo.Value.BPM)));
+					appendCommandLine(out, Key::Chart_BPMCHANGE, ASCII::ToString(command.Param.ChangeTempo.Value.BPM));
 				} break;
 				case ParsedChartCommandType::ChangeDelay:
 				{
-					appendCommandLine(out, Key::Chart_DELAY, std::string_view(buffer, sprintf_s(buffer, "%g", command.Param.ChangeDelay.Value.ToSec())));
+					appendCommandLine(out, Key::Chart_DELAY, ASCII::ToString(command.Param.ChangeDelay.Value.ToSec()));
 				} break;
 				case ParsedChartCommandType::ChangeScrollSpeed:
 				{
-					appendCommandLine(out, Key::Chart_SCROLL, std::string_view(buffer, sprintf_s(buffer, "%s", command.Param.ChangeScrollSpeed.Value.toStringCompat().c_str())));
+					appendCommandLine(out, Key::Chart_SCROLL, ASCII::ToString(command.Param.ChangeScrollSpeed.Value));
 				} break;
 				case ParsedChartCommandType::ChangeBarLine:
 				{
@@ -1423,11 +1491,11 @@ namespace TJA
 				} break;
 				case ParsedChartCommandType::BranchLevelHold:
 				{
-					// TODO:
+					appendCommandLine(out, Key::Chart_LEVELHOLD, "");
 				} break;
 				case ParsedChartCommandType::ResetAccuracyValues:
 				{
-					// TODO:
+					appendCommandLine(out, Key::Chart_SECTION, "");
 				} break;
 				case ParsedChartCommandType::SetLyricLine:
 				{
@@ -1448,11 +1516,11 @@ namespace TJA
 				} break;
 				case ParsedChartCommandType::SENoteChange:
 				{
-					// TODO: DEPRECATED (?)
+					appendCommandLine(out, Key::Chart_SENOTECHANGE, std::to_string(command.Param.SENoteChange.Type));
 				} break;
 				case ParsedChartCommandType::SetNextSong:
 				{
-					// TODO:
+					appendCommandLine(out, Key::Chart_NEXTSONG, command.Param.SetNextSong.CommaSeparatedList);
 				} break;
 				case ParsedChartCommandType::ChangeDirection:
 				{
@@ -1462,15 +1530,15 @@ namespace TJA
 				{
 					// Convert back from logical time
 					auto param = ToTJATime(command.Param.SetSudden);
-					appendCommandLine(out, Key::Chart_SUDDEN, std::string_view(buffer, sprintf_s(buffer, "%g %g", param.AppearanceOffset.Seconds, param.MovementOffset.Seconds)));
+					appendCommandLine(out, Key::Chart_SUDDEN, ASCII::ToString(param.AppearanceOffset.Seconds) + " " + ASCII::ToString(param.MovementOffset.Seconds));
 				} break;
 				case ParsedChartCommandType::SetJPOSScroll:
 				{
-					appendCommandLine(out, Key::Chart_JPOSSCROLL, std::string_view(buffer, sprintf_s(buffer, "%g %s 1", command.Param.ChangeJPOSScroll.Duration.ToSec(), command.Param.ChangeJPOSScroll.Move.toStringCompat().c_str())));
+					appendCommandLine(out, Key::Chart_JPOSSCROLL, ASCII::ToString(command.Param.ChangeJPOSScroll.Duration.ToSec_F32()) + " " + ASCII::ToString(command.Param.ChangeJPOSScroll.Move) + " 1");
 				} break;
 				case ParsedChartCommandType::ChangeHiSpeed:
 				{
-					appendCommandLine(out, Key::Chart_HISPEED, std::string_view(buffer, sprintf_s(buffer, "%s", command.Param.ChangeHiSpeed.Value.toStringCompat().c_str())));
+					appendCommandLine(out, Key::Chart_HISPEED, ASCII::ToString(command.Param.ChangeHiSpeed.Value));
 				} break;
 				default: { assert(!"Unhandled ParsedChartCommandType switch case"); } break;
 				}
@@ -1484,9 +1552,9 @@ namespace TJA
 		}
 	}
 
-	void ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands)
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, std::string* error)
 	{
-		struct TempCommand { Beat TimeWithinMeasure; ParsedChartCommand ParsedCommand; };
+		struct TempCommand { Beat TimeWithinMeasure; ParsedChartCommand ParsedCommand; size_t Order = SIZE_MAX; };
 		std::vector<TempCommand> tempBuffer;
 		tempBuffer.reserve(64);
 
@@ -1495,13 +1563,24 @@ namespace TJA
 		TimeSignature lastSignature = DefaultTimeSignature;
 		for (const ConvertedMeasure& inMeasure : inMeasures)
 		{
-			if (inMeasure.TimeSignature != lastSignature)
+			const auto& meters = inMeasure.Layout.Meters;
+			if (!meters.empty() && meters.back().Value == inMeasure.TimeSignature)
 			{
-				ParsedChartCommand& tempCommand = tempBuffer.emplace_back(TempCommand { Beat::Zero() }).ParsedCommand;
-				tempCommand.Type = ParsedChartCommandType::ChangeTimeSignature;
-				tempCommand.Param.ChangeTimeSignature.Value = inMeasure.TimeSignature;
-				lastSignature = inMeasure.TimeSignature;
+				for (const auto& meter : meters)
+				{
+					auto& command = tempBuffer.emplace_back(TempCommand{ meter.Offset }).ParsedCommand;
+					command.Type = ParsedChartCommandType::ChangeTimeSignature;
+					command.Param.ChangeTimeSignature.Value = meter.Value;
+					command.Param.RawLine = meter.Text;
+				}
 			}
+			else if (inMeasure.TimeSignature != lastSignature)
+			{
+				auto& command = tempBuffer.emplace_back(TempCommand{ Beat::Zero() }).ParsedCommand;
+				command.Type = ParsedChartCommandType::ChangeTimeSignature;
+				command.Param.ChangeTimeSignature.Value = inMeasure.TimeSignature;
+			}
+			lastSignature = inMeasure.TimeSignature;
 
 			for (const ConvertedGoGoChange& gogoChange : inMeasure.GoGoChanges)
 			{
@@ -1579,102 +1658,94 @@ namespace TJA
 				tempCommand.Param.ChangeDelay.Value = delayChange.Delay;
 			}
 
-			// inMeasure.Notes should already be ordered by beat position
-			size_t noteCommandStart = tempBuffer.size();
-			i32 actualNotesInThisMeasure = 0;
+			for (const auto& [time, command] : inMeasure.ExtraCommands)
+				tempBuffer.push_back({ time, command });
+
 			for (const ConvertedNote& note : inMeasure.Notes)
 			{
-				ParsedChartCommand& tempCommand = tempBuffer.emplace_back(TempCommand { note.TimeWithinMeasure }).ParsedCommand;
-				tempCommand.Type = ParsedChartCommandType::MeasureNotes;
-				tempCommand.Param.MeasureNotes.Notes.push_back(note.Type);
-				actualNotesInThisMeasure++;
+				auto& command = tempBuffer.emplace_back(TempCommand{ note.TimeWithinMeasure }).ParsedCommand;
+				command.Type = ParsedChartCommandType::MeasureNotes;
+				command.Param.MeasureNotes.Notes.push_back(note.Type);
 			}
-			size_t noteCommandEnd = tempBuffer.size();
 
-			if (!tempBuffer.empty())
+			auto fail = [&](std::string reason)
 			{
-				const Beat measureBarDuration = abs(lastSignature.GetDurationPerBar());
+				if (error) *error = "bar " + std::to_string(&inMeasure - inMeasures.data() + 1) + " " + reason;
+				return false;
+			};
 
-				// NOTE: Find smallest bar division to fit in all the commands then add into temp
-				i32 tickPerNoteInThisMeasure = measureBarDuration.Ticks;
-				for (const TempCommand& c : tempBuffer) {
-					if (c.TimeWithinMeasure.Ticks <= 0)
-						continue;
-					tickPerNoteInThisMeasure = std::gcd(tickPerNoteInThisMeasure, c.TimeWithinMeasure.Ticks);
-					if (tickPerNoteInThisMeasure <= 1)
-						break;
-				}
-
-				const Beat beatPerNoteInThisMeasure = Beat::FromTicks(tickPerNoteInThisMeasure);
-				const i32 noteCommandsInThisMeasure = (beatPerNoteInThisMeasure == Beat::Zero()) ? 0 : (measureBarDuration.Ticks / beatPerNoteInThisMeasure.Ticks);
-
-				static constexpr auto isLessTick = [](const TempCommand& a, const TempCommand& b) { return (a.TimeWithinMeasure < b.TimeWithinMeasure); };
-
-				// NOTE: Insert empty notes based on smallestBarDivision
-				if (noteCommandsInThisMeasure > 0)
+			// Notes follow all commands at their slot. Recover the source order for
+			// simultaneous commands, including repeated commands of the same kind.
+			if (!inMeasure.Layout.Order.empty())
+			{
+				std::map<std::pair<Beat, ParsedChartCommandType>, std::vector<size_t>> indices;
+				for (size_t i = inMeasure.Layout.Order.size(); i-- > 0;)
+					indices[inMeasure.Layout.Order[i]].push_back(i);
+				for (auto& item : tempBuffer)
 				{
-					// Cached searched beat range of non-blank note commands
-					size_t commandIndex = noteCommandStart;
-					i32 alreadyExistNoteIndexes = 0;
-
-					for (i32 noteIndex = 0; noteIndex < noteCommandsInThisMeasure; noteIndex++)
-					{
-						const Beat noteBeat = Beat::FromTicks(noteIndex * beatPerNoteInThisMeasure.Ticks);
-						auto tempCommand = TempCommand{ noteBeat };
-
-						b8 noteAlreadyExists = false;
-						auto noteNonAfterBeat = std::lower_bound(tempBuffer.begin() + commandIndex, tempBuffer.begin() + noteCommandEnd, tempCommand, isLessTick);
-						if (noteNonAfterBeat != tempBuffer.begin() + noteCommandEnd
-							&& noteNonAfterBeat->TimeWithinMeasure == noteBeat
-							) {
-							noteAlreadyExists = true;
-							++alreadyExistNoteIndexes;
-						}
-
-						if (!noteAlreadyExists)
-						{
-							ParsedChartCommand& tempCommand = tempBuffer.emplace_back(TempCommand { noteBeat }).ParsedCommand;
-							tempCommand.Type = ParsedChartCommandType::MeasureNotes;
-							tempCommand.Param.MeasureNotes.Notes.push_back(NoteType::None);
-						}
-					}
-
-					// Sort non-blank notes/commands first: O(nlogn)
-					std::stable_sort(tempBuffer.begin(), tempBuffer.begin() + noteCommandEnd, isLessTick);
-					// Then include blank notes (assumed to be much more than non-blanks),
-					// which are already ordered: O(n)
-					std::inplace_merge(tempBuffer.begin(), tempBuffer.begin() + noteCommandEnd, tempBuffer.end(), isLessTick);
-
-					if (actualNotesInThisMeasure != alreadyExistNoteIndexes)
-					{
-						// BUG: Loss of precision due to integer division or overlapping notes (?)
-						// assert(false);
-					}
+					if (item.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes) continue;
+					auto& matching = indices[{ item.TimeWithinMeasure, item.ParsedCommand.Type }];
+					if (matching.empty()) continue;
+					item.Order = matching.back();
+					matching.pop_back();
 				}
-
-				ParsedChartCommand* lastNoteCommand = nullptr;
-				for (size_t i = 0; i < tempBuffer.size(); i++)
-				{
-					TempCommand& thisCommand = tempBuffer[i];
-					// NOTE: Merge adjacent single-note MeasureNotes commands
-					if (lastNoteCommand != nullptr && (thisCommand.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes))
-					{
-						for (NoteType note : thisCommand.ParsedCommand.Param.MeasureNotes.Notes)
-							lastNoteCommand->Param.MeasureNotes.Notes.push_back(note);
-					}
-					else {
-						// Push first, modify later
-						outCommands.push_back(std::move(thisCommand.ParsedCommand));
-						lastNoteCommand = (outCommands.back().Type == ParsedChartCommandType::MeasureNotes) ?
-							&outCommands.back()
-							: nullptr;
-					}
-				}
-				tempBuffer.clear();
 			}
+			std::stable_sort(tempBuffer.begin(), tempBuffer.end(), [](const TempCommand& a, const TempCommand& b)
+			{
+				if (a.TimeWithinMeasure != b.TimeWithinMeasure) return a.TimeWithinMeasure < b.TimeWithinMeasure;
+				const bool aNote = a.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
+				const bool bNote = b.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
+				return aNote != bNote ? bNote : a.Order < b.Order;
+			});
 
-			outCommands.push_back(ParsedChartCommand { ParsedChartCommandType::MeasureEnd });
+			const Beat length = abs(inMeasure.TimeSignature.GetDurationPerBar());
+			std::vector<Beat> positions;
+			positions.reserve(tempBuffer.size());
+			bool needsSlots = false;
+			for (const auto& entry : tempBuffer)
+			{
+				const Beat at = entry.TimeWithinMeasure;
+				if (at < Beat::Zero() || at >= length || (inMeasure.EndOnly && at != Beat::Zero()))
+					return fail("contains an event outside its measure.");
+				needsSlots |= at != Beat::Zero() || entry.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
+				positions.push_back(at.Ratio(length));
+			}
+			std::string exact;
+			size_t slots = RequiredSlots(positions, exact);
+			if (!slots)
+				return fail("needs " + exact + " slots, which cannot fit in a TJA text buffer.");
+			const size_t source = inMeasure.Layout.Slots;
+			if (!inMeasure.EndOnly && source && source % slots == 0)
+				slots = source;
+			else if (!needsSlots)
+				slots = 0;
+
+			// Append rests in runs. Never allocate a ParsedChartCommand per empty slot.
+			size_t written = 0;
+			auto append = [&](size_t count, NoteType type)
+			{
+				if (count == 0) return;
+				if (outCommands.empty() || outCommands.back().Type != ParsedChartCommandType::MeasureNotes)
+					outCommands.push_back(ParsedChartCommand{ ParsedChartCommandType::MeasureNotes });
+				auto& notes = outCommands.back().Param.MeasureNotes.Notes;
+				notes.insert(notes.end(), count, type);
+				written += count;
+			};
+			for (size_t i = 0; i < tempBuffer.size(); ++i)
+			{
+				const auto& p = positions[i];
+				const size_t slot = static_cast<size_t>(p.Numerator()) * (slots / static_cast<size_t>(p.Denominator()));
+				if (slot < written) return fail("has overlapping notes or roll ends. Separate the notes before saving.");
+				append(slot - written, NoteType::None);
+				auto& command = tempBuffer[i].ParsedCommand;
+				if (command.Type == ParsedChartCommandType::MeasureNotes) append(1, command.Param.MeasureNotes.Notes.front());
+				else outCommands.push_back(std::move(command));
+			}
+			append(slots - written, NoteType::None);
+			tempBuffer.clear();
+			if (!inMeasure.EndOnly) outCommands.push_back(ParsedChartCommand{ ParsedChartCommandType::MeasureEnd });
 		}
+		return true;
 	}
 
 	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse)
@@ -1688,7 +1759,7 @@ namespace TJA
 			out.Measures.reserve(measureCount + 1);
 		}
 
-		// NOTE: Add measures with time signatures and notes (including "empty" ones as needed for time calculations)
+		// Count all slots, including rests, without allocating an event for each rest.
 		{
 			ConvertedMeasure* currentMeasure = &out.Measures.emplace_back();
 			currentMeasure->TimeSignature = DefaultTimeSignature;
@@ -1696,52 +1767,69 @@ namespace TJA
 			for (const ParsedChartCommand& command : inCourse.ChartCommands)
 			{
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
+					currentMeasure->Layout.Slots += command.Param.MeasureNotes.Notes.size();
+				else if (command.Type == ParsedChartCommandType::MeasureEnd)
+					currentMeasure = &out.Measures.emplace_back();
+			}
+
+			// Resolve meter changes after counting slots. A change after the
+			// last symbol of a nonempty bar belongs to the next bar.
+			currentMeasure = out.Measures.data();
+			size_t consumed = 0;
+			TimeSignature active = DefaultTimeSignature;
+			for (const auto& command : inCourse.ChartCommands)
+			{
+				if (command.Type == ParsedChartCommandType::MeasureNotes)
+					consumed += command.Param.MeasureNotes.Notes.size();
+				else if (command.Type == ParsedChartCommandType::ChangeTimeSignature)
 				{
-					for (const NoteType note : command.Param.MeasureNotes.Notes)
-						currentMeasure->Notes.push_back(ConvertedNote { Beat::Zero(), note });
+					active = command.Param.ChangeTimeSignature.Value;
+					if (!consumed || consumed < currentMeasure->Layout.Slots) currentMeasure->TimeSignature = active;
 				}
 				else if (command.Type == ParsedChartCommandType::MeasureEnd)
 				{
-					currentMeasure = &out.Measures.emplace_back();
-					currentMeasure->TimeSignature = out.Measures[out.Measures.size() - 2].TimeSignature;
-				}
-				else if (command.Type == ParsedChartCommandType::ChangeTimeSignature)
-				{
-					currentMeasure->TimeSignature = command.Param.ChangeTimeSignature.Value;
+					(++currentMeasure)->TimeSignature = active;
+					consumed = 0;
 				}
 			}
 
 			Beat currentMeasureTime = Beat::Zero();
 			for (ConvertedMeasure& measure : out.Measures)
 			{
-				measure.StartTime = currentMeasureTime;
-				currentMeasureTime += abs(measure.TimeSignature.GetDurationPerBar());
-
-				Beat currentTimeWithinMeasure = Beat::Zero();
-				for (ConvertedNote& note : measure.Notes)
-				{
-					note.TimeWithinMeasure = currentTimeWithinMeasure;
-					currentTimeWithinMeasure += (abs(measure.TimeSignature.GetDurationPerBar()) / static_cast<i32>(measure.Notes.size()));
-				}
+				measure.Layout.Start = measure.StartTime = currentMeasureTime;
+				measure.Layout.Duration = abs(measure.TimeSignature.GetDurationPerBar());
+				currentMeasureTime += measure.Layout.Duration;
 			}
 		}
 
-		// NOTE: Insert additional commands
+		// Place notes and commands using the same exact measure subdivision.
 		{
 			ConvertedMeasure* currentMeasure = &out.Measures[0];
 			Beat currentTimeWithinMeasure = Beat::Zero();
-			i32 currentNotesInMeasure = 0;
+			size_t currentNotesInMeasure = 0;
 
 			for (const ParsedChartCommand& command : inCourse.ChartCommands)
 			{
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
 				{
-					currentNotesInMeasure += static_cast<i32>(command.Param.MeasureNotes.Notes.size());
-
-					if (!currentMeasure->Notes.empty() && currentNotesInMeasure > 0)
-						currentTimeWithinMeasure = currentMeasure->Notes[currentNotesInMeasure - 1].TimeWithinMeasure +
-						// TODO: WHAT TO DO HERE?
-						(currentMeasure->Notes.size() > 1 ? currentMeasure->Notes[1].TimeWithinMeasure : Beat {});
+					if (command.Param.MeasureNotes.Notes.empty()) continue;
+					const Beat step = currentMeasure->Layout.Duration / static_cast<i64>(currentMeasure->Layout.Slots);
+					for (const NoteType note : command.Param.MeasureNotes.Notes)
+					{
+						if (note != NoteType::None)
+							currentMeasure->Notes.push_back({ step * static_cast<i64>(currentNotesInMeasure), note });
+						++currentNotesInMeasure;
+					}
+					currentTimeWithinMeasure = step * static_cast<i64>(currentNotesInMeasure);
+				}
+				else if (command.Type != ParsedChartCommandType::MeasureEnd)
+				{
+					const bool atEnd = currentTimeWithinMeasure == currentMeasure->Layout.Duration && currentMeasure != &out.Measures.back();
+					auto& layout = (atEnd ? currentMeasure + 1 : currentMeasure)->Layout;
+					const auto offset = atEnd ? Beat::Zero() : currentTimeWithinMeasure;
+					layout.Order.emplace_back(offset, command.Type);
+					if (command.Type == ParsedChartCommandType::ChangeTimeSignature)
+						layout.Meters.push_back({ offset, command.Param.ChangeTimeSignature.Value, command.Param.RawLine });
 				}
 				if (command.Type == ParsedChartCommandType::MeasureEnd)
 				{
@@ -1756,6 +1844,7 @@ namespace TJA
 				else if (command.Type == ParsedChartCommandType::ChangeDelay)
 				{
 					currentMeasure->DelayChanges.push_back(ConvertedDelayChange { currentTimeWithinMeasure, command.Param.ChangeDelay.Value });
+					currentMeasure->ExtraCommands.emplace_back(currentTimeWithinMeasure, command);
 				}
 				else if (command.Type == ParsedChartCommandType::ChangeScrollSpeed)
 				{
@@ -1769,7 +1858,10 @@ namespace TJA
 				else if (command.Type == ParsedChartCommandType::GoGoEnd)
 				{
 					if (!out.GoGoRanges.empty())
+					{
 						out.GoGoRanges.back().EndTime = currentMeasure->StartTime + currentTimeWithinMeasure;
+						out.GoGoRanges.back().ImplicitEnd = command.Param.ImplicitEnd;
+					}
 				}
 				else if (command.Type == ParsedChartCommandType::ChangeBarLine)
 				{
@@ -1813,20 +1905,15 @@ namespace TJA
 						command.Param.ChangeHiSpeed.Value,
 					});
 				}
+				else if (command.Type != ParsedChartCommandType::MeasureNotes && command.Type != ParsedChartCommandType::ChangeTimeSignature)
+				{
+					currentMeasure->ExtraCommands.emplace_back(currentTimeWithinMeasure, command);
+				}
 			}
 
 			ConvertedMeasure& firstMeasure = out.Measures[0];
-			if (firstMeasure.TempoChanges.empty())
-				firstMeasure.TempoChanges.push_back(ConvertedTempoChange { Beat::Zero(), inContent.Metadata.BPM });
-		}
-
-		// NOTE: Final cleanup
-		{
-			for (ConvertedMeasure& measure : out.Measures)
-			{
-				if (!measure.Notes.empty())
-					erase_remove_if(measure.Notes, [](const ConvertedNote& note) { return (note.Type == NoteType::None); });
-			}
+			if (firstMeasure.TempoChanges.empty() || firstMeasure.TempoChanges.front().TimeWithinMeasure != Beat::Zero())
+				firstMeasure.TempoChanges.insert(firstMeasure.TempoChanges.begin(), ConvertedTempoChange{ Beat::Zero(), inContent.Metadata.BPM });
 		}
 
 		return out;
