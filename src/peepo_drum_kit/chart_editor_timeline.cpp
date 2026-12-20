@@ -3835,30 +3835,28 @@ namespace PeepoDrumKit
 
 					Gui::TextEx(Gui::StringViewStart(rowIt.Label), Gui::StringViewEnd(rowIt.Label));
 
+					constexpr auto drawComboBoxAtRight = [](const ForEachRowData& rowIt, const vec2& rowTopLeft, cstr toolTip, auto&&... comboEnumArgs) {
+						Gui::SameLine();
+						vec2 padding = Gui::GetStyle().FramePadding;
+						auto comboBoxHeight = Gui::GetFrameHeight();
+						Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + (rowIt.LocalHeight - comboBoxHeight) / 2 });
+						Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
+						Gui::ComboEnum(std::forward<decltype(comboEnumArgs)>(comboEnumArgs)...);
+
+						Gui::SetItemTooltip(toolTip);
+					};
+
 					switch (rowIt.RowType) {
 					default:
 						break;
+					case TimelineRowType::Notes_Normal:
+						drawComboBoxAtRight(rowIt, rowTopLeft, UI_Str("EVENT_ROLL_STRETCH_VIEW_TOOLTIP"), "##RollStretchType", &context.Chart.RollStretchViewType, strRollStretchViewType, ImGuiComboFlags_HeightLarge);
+						break;
 					case TimelineRowType::ScrollSpeed:
-						{
-							Gui::SameLine();
-							vec2 padding = Gui::GetStyle().FramePadding;
-							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + padding.y });
-							Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
-							Gui::ComboEnum("##ScrollSpeedViewType", &context.Chart.ScrollSpeedViewType, strScrollSpeedViewType);
-
-							Gui::SetItemTooltip(UI_Str("EVENT_SCROLL_SPEED_VIEW_TOOLTIP"));
-						}
+						drawComboBoxAtRight(rowIt, rowTopLeft, UI_Str("EVENT_SCROLL_SPEED_VIEW_TOOLTIP"), "##ScrollSpeedViewType", &context.Chart.ScrollSpeedViewType, strScrollSpeedViewType);
 						break;
 					case TimelineRowType::JPOSScroll:
-						{
-							Gui::SameLine();
-							vec2 padding = Gui::GetStyle().FramePadding;
-							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + padding.y });
-							Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
-							Gui::ComboEnum("##ScrollDistance4BeatsType", &context.Chart.ScrollDistance4BeatsType, strScrollDistanceViewType);
-
-							Gui::SetItemTooltip(UI_Str("EVENT_SCROLL_DISTANCE_4_BEATS_TOOLTIP"));
-						}
+						drawComboBoxAtRight(rowIt, rowTopLeft, UI_Str("EVENT_SCROLL_DISTANCE_4_BEATS_TOOLTIP"), "##ScrollDistance4BeatsType", &context.Chart.ScrollDistance4BeatsType, strScrollDistanceViewType);
 						break;
 					}
 

@@ -280,8 +280,6 @@ namespace PeepoDrumKit
 			vec2 ScrollDirectionView;
 			ScrollMethod ScrollType;
 			TJA::SuddenParams Sudden;
-
-			static constexpr b8 RollStretch = false;
 		};
 
 		struct DeferredNoteDrawData : NoteAttr {

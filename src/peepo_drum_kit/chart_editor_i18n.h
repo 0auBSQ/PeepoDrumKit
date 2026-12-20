@@ -180,6 +180,7 @@ X("EVENT_TIME_SIGNATURE_LOWER",						"Lower Time Signature") \
 X("EVENT_NOTES",									"Notes") \
 X("EVENT_NOTES_EXPERT",								"Notes (Expert)") \
 X("EVENT_NOTES_MASTER",								"Notes (Master)") \
+X("EVENT_ROLL_STRETCH_VIEW_TOOLTIP",				"Whether each long note's tail moves independently of its head") \
 X("EVENT_SCROLL_SPEED",								"Scroll Speed") \
 X("EVENT_SCROLL_SPEED_VIEW_TOOLTIP",				"Scroll speed and direction in positive BPM and positive time signature") \
 X("EVENT_PROP_VERTICAL_SCROLL_SPEED",				"Vertical Scroll Speed") \

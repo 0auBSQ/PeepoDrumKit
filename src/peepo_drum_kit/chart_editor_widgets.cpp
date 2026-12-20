@@ -510,6 +510,22 @@ namespace PeepoDrumKit
 				Gui::PopFont();
 				Gui::PopStyleColor();
 
+				// v1.2.2.1
+				{
+					Gui::PushStyleColor(ImGuiCol_Text, colors.RedBright);
+					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Medium));
+					Gui::TextUnformatted("v1.2.2.1");
+					Gui::PopFont();
+
+					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
+					Gui::TextUnformatted(u8"- Allow choosing the OpTk or Jiro2 convention for whether each roll's body is stretchable.");
+					Gui::TextUnformatted(u8"- (for the full change list, please refer to the commit history)");
+					Gui::TextUnformatted("");
+					Gui::PopFont();
+					Gui::PopStyleColor();
+				}
+
+
 				// v1.2.2
 				{
 					Gui::PushStyleColor(ImGuiCol_Text, colors.RedBright);
@@ -520,6 +536,7 @@ namespace PeepoDrumKit
 					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
 					Gui::TextUnformatted(u8"- Switch between Taiko and Bongo with #GAMETYPE. The editor reads Konga and saves it as Bongo.");
 					Gui::TextUnformatted(u8"- Edit all Bongo notes and rolls, including Clap (H) and Pa (I) rolls.");
+					Gui::TextUnformatted(u8"- (for the full change list, please refer to the commit history)");
 					Gui::TextUnformatted("");
 					Gui::PopFont();
 					Gui::PopStyleColor();

@@ -474,7 +474,7 @@ namespace PeepoDrumKit
 	};
 
 	template <typename Func>
-	static void ForEachNoteOnNoteLane(ChartCourse& course, BranchType branch, std::function<vec2(Complex)> scrollPosToView, Func perNoteFunc)
+	static void ForEachNoteOnNoteLane(ChartCourse& course, BranchType branch, b8 rollStretch, std::function<vec2(Complex)> scrollPosToView, Func perNoteFunc)
 	{
 		BeatSortedForwardIterator<TempoChange> tempoChangeIt {};
 		BeatSortedForwardIterator<HiSpeedChange> hiSpeedChangeIt{};
@@ -485,24 +485,22 @@ namespace PeepoDrumKit
 
 		for (Note& note : course.GetNotes(branch))
 		{
-			constexpr b8 RollStretch = ChartGamePreview::NoteAttr::RollStretch;
-
 			const Beat beat = note.BeatTime;
 			const Time head = (course.TempoMap.BeatToTime(beat) + note.TimeOffset);
 			const Beat beatTail = (note.BeatDuration > Beat::Zero()) ? (beat + note.BeatDuration) : beat;
 			const Time tail = (note.BeatDuration > Beat::Zero()) ? (course.TempoMap.BeatToTime(beatTail) + note.TimeOffset) : head;
 			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beat));
-			const Complex hiSpeedTail = !RollStretch ? hiSpeed : HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beatTail));
+			const Complex hiSpeedTail = !rollStretch ? hiSpeed : HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beatTail));
 			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beat));
-			const Complex scrollSpeedTail = !RollStretch ? scrollSpeed : ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beatTail));
+			const Complex scrollSpeedTail = !rollStretch ? scrollSpeed : ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beatTail));
 			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beat));
-			const auto scrollTypeTail = !RollStretch ? scrollType : ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beatTail));
+			const auto scrollTypeTail = !rollStretch ? scrollType : ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beatTail));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
-			const Complex hiSpeedAdaptedTail = !RollStretch ? hiSpeedAdapted : (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeedTail;
+			const Complex hiSpeedAdaptedTail = !rollStretch ? hiSpeedAdapted : (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeedTail;
 			const Tempo tempo = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beat));
-			const Tempo tempoTail = !RollStretch ? tempo : TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
+			const Tempo tempoTail = !rollStretch ? tempo : TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
 			const auto sudden = SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beat));
-			const auto suddenTail = !RollStretch ? sudden : SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beatTail));
+			const auto suddenTail = !rollStretch ? sudden : SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beatTail));
 
 			perNoteFunc(ForEachNoteLaneData {
 				{
@@ -626,7 +624,7 @@ namespace PeepoDrumKit
 
 		// fetch 2nd next note, update current note
 		i32 lastFilled = 0;
-		ForEachNoteOnNoteLane(*this, branch, scrollPosToViews[0], [&](const ForEachNoteLaneData& dataIt)
+		ForEachNoteOnNoteLane(*this, branch, false, scrollPosToViews[0], [&](const ForEachNoteLaneData& dataIt)
 		{
 			if (getNoteData(1).OriginalNote != nullptr)
 				assignSingleNote();
@@ -951,8 +949,9 @@ namespace PeepoDrumKit
 			Gui::End();
 #endif
 
+			const b8 rollStretch = (context.Chart.RollStretchViewType == ERollStretchViewType::Jiro2);
 			drawList->ChannelsSetCurrent(3);
-			ForEachNoteOnNoteLane(*course, branch, scrollPosToView, [&](const ForEachNoteLaneData& it)
+			ForEachNoteOnNoteLane(*course, branch, rollStretch, scrollPosToView, [&](const ForEachNoteLaneData& it)
 			{
 				vec2 laneHeadOrig = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
 				vec2 laneTailOrig = (it.Tail.Beat == it.Beat) ? laneHeadOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Tail.Time, it.Tail.Beat, it.Tail.Tempo, it.Tail.ScrollSpeed, it.Tail.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
@@ -968,7 +967,7 @@ namespace PeepoDrumKit
 				Time suddenMoveOffsetHead = Time::FromMS(std::trunc(it.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveOffsetTail = Time::FromMS(std::trunc(it.Tail.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveTimeHead = it.Time - suddenMoveOffsetHead;
-				Time suddenMoveTimeTail = !NoteAttr::RollStretch ? suddenMoveTimeHead : it.Tail.Time - suddenMoveOffsetTail;
+				Time suddenMoveTimeTail = !rollStretch ? suddenMoveTimeHead : it.Tail.Time - suddenMoveOffsetTail;
 				b8 isPreMoveHead = !(cursorTimeOrAnimated >= suddenMoveTimeHead);
 				b8 isPreMoveTail = !(cursorTimeOrAnimated >= suddenMoveTimeTail);
 				if (isPreMoveHead) {
@@ -988,7 +987,7 @@ namespace PeepoDrumKit
 
 				// sudden show
 				const Time suddenShowTimeHead = it.Time - it.Sudden.AppearanceOffset;
-				const Time suddenShowTimeTail = !NoteAttr::RollStretch ? suddenShowTimeHead : it.Tail.Time - it.Tail.Sudden.AppearanceOffset;
+				const Time suddenShowTimeTail = !rollStretch ? suddenShowTimeHead : it.Tail.Time - it.Tail.Sudden.AppearanceOffset;
 				b8 isVisibleHead = (cursorTimeOrAnimated >= suddenShowTimeHead);
 				b8 isVisibleTail = (cursorTimeOrAnimated >= suddenShowTimeTail);
 				b8 isVisibleBody = true;
@@ -1036,7 +1035,7 @@ namespace PeepoDrumKit
 				else {
 					if (TJA::GetSuddenActiveState(it.Sudden).HideRollActive)
 						isVisibleHead = isVisibleBody = false;
-					if (TJA::GetSuddenActiveState(!NoteAttr::RollStretch ? it.Sudden : it.Tail.Sudden).HideRollActive)
+					if (TJA::GetSuddenActiveState(!rollStretch ? it.Sudden : it.Tail.Sudden).HideRollActive)
 						isVisibleTail = isVisibleBody = false;
 					// 0-length body as tail
 					if (!isVisibleBody && !isVisibleHead && isVisibleTail) {

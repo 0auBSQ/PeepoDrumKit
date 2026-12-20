@@ -344,6 +344,9 @@ namespace PeepoDrumKit
 	template <>
 	constexpr ScrollChange FallbackEvent<ScrollChange> = {Beat::Zero(), Complex(1.0f, 0.0f)};
 
+	enum class ERollStretchViewType { OpTk, Jiro2, Count }; // TJAP3: only horizontal rolls from right to left
+	constexpr cstr strRollStretchViewType[] = { "OpTk (roll body fixed)", "Jiro2 (roll stretchable)" };
+
 	enum class EScrollPosViewType { TJAP3, Jiro2, Disabled, Count };
 	constexpr cstr strScrollSpeedViewType[] = { u8"OpTk/TJAP3 (i is up)", u8"Jiro2 (i is down)", u8"Disabled" };
 	static const std::function<vec2(Complex)> scrollPosToViews[] = {
@@ -599,6 +602,7 @@ namespace PeepoDrumKit
 		// std::string BackgroundMovieFileName;
 		// Time MovieOffset = {};
 
+		ERollStretchViewType RollStretchViewType = ERollStretchViewType::OpTk;
 		EScrollPosViewType ScrollSpeedViewType = EScrollPosViewType::TJAP3;
 		EScrollDistanceViewType ScrollDistance4BeatsType = EScrollDistanceViewType::PDK;
 
