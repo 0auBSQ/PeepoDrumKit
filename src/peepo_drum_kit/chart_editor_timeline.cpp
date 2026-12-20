@@ -379,9 +379,11 @@ namespace PeepoDrumKit
 
 			// Clip ImGui input as well as drawing so sidebar controls can't cover the pinned labels.
 			Gui::PushClipRect(region.TL + vec2(0.0f, row.ClipTop), vec2(region.BR.x, region.TL.y + row.ClipBottom), true);
-			// Keep the divider on the last pixel inside the pinned area.
-			const f32 y = region.TL.y + row.LocalY + row.LocalHeight - (row.RowType == TimelineRowLayout::LastPinnedRow ? 1.0f : 0.0f);
-			Gui::GetWindowDrawList()->AddLine(vec2(region.TL.x, y), vec2(region.BR.x, y), separatorColor);
+			const f32 y = region.TL.y + row.LocalY + row.LocalHeight;
+			if (row.RowType == TimelineRowLayout::LastPinnedRow)
+				Gui::GetWindowDrawList()->AddRectFilled(vec2(region.TL.x, y - 3.0f), vec2(region.BR.x, y), IM_COL32(160, 160, 160, 80));
+			else
+				Gui::GetWindowDrawList()->AddLine(vec2(region.TL.x, y), vec2(region.BR.x, y), separatorColor);
 			drawRow(row);
 			Gui::PopClipRect();
 		});
@@ -3837,6 +3839,28 @@ namespace PeepoDrumKit
 					Gui::EndDisabled();
 					Gui::DisableFontPixelSnap(false);
 				});
+
+				// Use the space beside the horizontal scrollbar so the buttons never cover a row.
+				if (drawers.DrawTimelineContentScrollbarY)
+				{
+					const TimelineRowLayout layout(Camera);
+					const f32 maxScroll = layout.MaxScroll(Regions.Content.GetHeight());
+					const f32 halfHeight = Regions.ContentScrollbarX.GetHeight() * 0.5f;
+					const vec2 buttonSize(Regions.Sidebar.GetWidth() - 2.0f, halfHeight - 2.0f);
+
+					Gui::PushItemFlag(ImGuiItemFlags_ButtonRepeat, true);
+					for (auto direction : { ImGuiDir_Up, ImGuiDir_Down })
+					{
+						const bool up = direction == ImGuiDir_Up;
+						const f32 target = Clamp(Camera.PositionTarget.y + (up ? -layout.RowHeight : layout.RowHeight), 0.0f, maxScroll);
+						Gui::SetCursorScreenPos(vec2(Regions.Sidebar.TL.x + 1.0f, Regions.Content.BR.y + (up ? 0.0f : halfHeight) + 1.0f));
+						Gui::BeginDisabled(target == Camera.PositionTarget.y);
+						if (Gui::ArrowButtonEx(up ? "##ScrollRowsUp" : "##ScrollRowsDown", direction, buttonSize))
+							Camera.PositionTarget.y = target;
+						Gui::EndDisabled();
+					}
+					Gui::PopItemFlag();
+				}
 			});
 			DrawListSidebar->PushClipRect(Regions.Sidebar.TL, Regions.Sidebar.BR);
 
