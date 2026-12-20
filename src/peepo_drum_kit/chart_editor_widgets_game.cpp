@@ -924,7 +924,7 @@ namespace PeepoDrumKit
 			ForEachNoteOnNoteLane(*course, branch, scrollPosToView, [&](const ForEachNoteLaneData& it)
 			{
 				vec2 laneHeadOrig = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
-				vec2 laneTailOrig = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
+				vec2 laneTailOrig = (it.Tail.Beat == it.Beat) ? laneHeadOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
 
 				const Time timeSinceHeadHit = TimeSinceNoteHit(it.Time, cursorTimeOrAnimated);
 				const Time timeSinceTailHit = TimeSinceNoteHit(it.Tail.Time, cursorTimeOrAnimated);
@@ -948,8 +948,8 @@ namespace PeepoDrumKit
 					positionTimeEnd = suddenMoveTimeTail;
 					positionHBScrollBeatEnd = course->TempoMap.BeatAndTimeToHBScrollBeatTick(course->TempoMap.TimeToBeat(positionTimeEnd, true), positionTimeEnd);
 				}
-				vec2 laneHeadMove = Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTime, positionHBScrollBeat, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
-				vec2 laneTailMove = Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTimeEnd, positionHBScrollBeatEnd, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
+				vec2 laneHeadMove = !isPreMoveHead ? laneHeadOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTime, positionHBScrollBeat, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
+				vec2 laneTailMove = !isPreMoveTail ? laneTailOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTimeEnd, positionHBScrollBeatEnd, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
 
 				// TJAP3 behavior
 				laneHeadMove.y = laneHeadOrig.y;
@@ -995,7 +995,7 @@ namespace PeepoDrumKit
 
 				// handle normal visibility rules
 				if (IsRegularNote(it.OriginalNote->Type)) {
-					isVisible = isVisibleHead;
+					isVisible = isVisibleHead && (doBoxSelectThisFrame || it.OriginalNote->IsSelected || Camera.IsPointVisibleOnLane(laneHead.x));
 					if (timeSinceHeadHit >= Time::Zero()) {
 						isVisible = isVisibleHead = isVisibleTail = true;
 					}

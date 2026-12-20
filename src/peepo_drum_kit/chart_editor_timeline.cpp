@@ -387,6 +387,18 @@ namespace PeepoDrumKit
 		});
 	}
 
+	// Only skip interior beats when the bar has a single timing segment.
+	static std::optional<Time> UniformBarEndTime(const SortedTempoMap& map, const SortedTempoMap::ForEachBeatBarData& it)
+	{
+		if (!it.IsBar || abs(it.Signature.GetBeatsPerBar()) <= 1)
+			return {};
+		const Beat end = it.Beat + abs(it.Signature.GetDurationPerBar());
+		const auto& timing = map.AccelerationStructure;
+		if (&timing.AtBeat(it.Beat) != &timing.AtBeat(end))
+			return {};
+		return map.BeatToTime(end);
+	}
+
 	struct ForEachGridLineData
 	{
 		Time Time;
@@ -421,12 +433,13 @@ namespace PeepoDrumKit
 
 		const auto minMaxVisibleTime = timeline.GetMinMaxVisibleTime(visibleTimeOverdraw);
 		const i32 gridLineModToSkip = (1 << gridLineSubDivisions);
-		i32 gridLineIndex = 0;
+		u32 gridLineIndex = 0;
 
 		const CourseBeatRange range = context.GetUsedBeatRangeFast();
-		context.ChartSelectedCourse->TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
+		const auto& tempoMap = context.ChartSelectedCourse->TempoMap;
+		tempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
-			const Time timeIt = context.ChartSelectedCourse->TempoMap.BeatToTime(it.Beat);
+			const Time timeIt = tempoMap.BeatToTime(it.Beat);
 			const bool pastEnd = !range.Contains(it.Beat);
 
 			if ((gridLineIndex++ % gridLineModToSkip) == 0)
@@ -437,8 +450,19 @@ namespace PeepoDrumKit
 
 			if (timeIt >= minMaxVisibleTime.Max || (it.IsBar && pastEnd))
 				return ControlFlow::Break;
-			else
-				return ControlFlow::Fallthrough;
+
+			// Skip the interior of offscreen bars and beats spaced less than a pixel apart.
+			if (const auto endTime = UniformBarEndTime(tempoMap, it))
+			{
+				const i32 beatsPerBar = abs(it.Signature.GetBeatsPerBar());
+				const f64 spacing = std::abs((*endTime - timeIt).Seconds) * gridLineModToSkip / beatsPerBar;
+				if (Max(timeIt, *endTime) < minMaxVisibleTime.Min || spacing < timeline.Camera.TimePerScreenPixel().Seconds)
+				{
+					gridLineIndex += beatsPerBar - 1;
+					return ControlFlow::Continue;
+				}
+			}
+			return ControlFlow::Fallthrough;
 		});
 	}
 
@@ -1201,6 +1225,7 @@ namespace PeepoDrumKit
 			const Beat cursorBeatStart = context.TimeToBeat(nonSmoothCursorThisFrame);
 			const Beat cursorBeatEnd = cursorBeatStart + Beat::FromBars(1);
 			const Time cursorTimeOnPlaybackStart = context.CursorTimeOnPlaybackStart;
+			constexpr f64 startTolerance = 0.01;
 
 			context.ChartSelectedCourse->TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 			{
@@ -1210,9 +1235,18 @@ namespace PeepoDrumKit
 				const Time beatTime = context.BeatToTime(it.Beat);
 				const Time offsetBeatTime = (beatTime - futureOffset);
 
+				// Keep the playback-start click and all beats in the audio scheduling window.
+				if (const auto endTime = UniformBarEndTime(context.ChartSelectedCourse->TempoMap, it); endTime && *endTime >= beatTime)
+				{
+					const bool atStart = !metronome.HasOnPlaybackStartTimeBeenPlayed &&
+						(beatTime - cursorTimeOnPlaybackStart).Seconds <= startTolerance && (cursorTimeOnPlaybackStart - *endTime).Seconds <= startTolerance;
+					if (!atStart && (*endTime - futureOffset < nonSmoothCursorLastFrame || offsetBeatTime >= nonSmoothCursorThisFrame))
+						return ControlFlow::Continue;
+				}
+
 				// BUG: This is definitely too lenient and easily falsely triggers 1/16th after a bar start
 				// HACK: Imperfect solution for making up for the future offset skipping past the first beat(s) if they are too close to the playback start time
-				if (!metronome.HasOnPlaybackStartTimeBeenPlayed && ApproxmiatelySame(beatTime.Seconds, cursorTimeOnPlaybackStart.Seconds, 0.01))
+				if (!metronome.HasOnPlaybackStartTimeBeenPlayed && ApproxmiatelySame(beatTime.Seconds, cursorTimeOnPlaybackStart.Seconds, startTolerance))
 				{
 					metronome.HasOnPlaybackStartTimeBeenPlayed = true;
 					metronome.LastPlayedBeatTime = beatTime;

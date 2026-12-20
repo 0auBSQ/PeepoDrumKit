@@ -411,6 +411,7 @@ TimeSignature SignatureFromDuration(Beat beats, i32 sign)
 
 const TempoMapAccelerationStructure::Segment& TempoMapAccelerationStructure::AtBeat(Beat beat) const
 {
+	if (Segments.size() == 1) return Segments.front();
 	auto it = std::upper_bound(Segments.begin(), Segments.end(), beat,
 		[](Beat b, const Segment& s) { return b < s.Start; });
 	return it == Segments.begin() ? *it : *std::prev(it);
@@ -485,6 +486,15 @@ void TempoMapAccelerationStructure::Rebuild(const TempoChange* tempos, size_t te
 		Beat next = Beat::OpenEnd();
 		if (t < tempoCount) next = Min(next, tempos[t].Beat);
 		if (h < speedCount) next = Min(next, speeds[h].Beat);
+		// A same-direction meter change needs no timing segment unless its exact
+		// beat would be lost when converting its time back to a cursor position.
+		while (m < meterCount && meters[m].Beat < next && Sign(meters[m].Signature) == Sign(meter))
+		{
+			const Beat delta = meters[m].Beat - start;
+			const Time atMeter = time + Time::FromSec(delta.BeatsFraction() * slope);
+			if (Beat::FromBeatsFraction((atMeter - time).Seconds / slope) != delta) break;
+			++m;
+		}
 		if (m < meterCount) next = Min(next, meters[m].Beat);
 		if (next.IsOpenEnd()) break;
 		const f64 length = (next - start).BeatsFraction();
