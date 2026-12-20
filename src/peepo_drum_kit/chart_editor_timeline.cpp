@@ -2029,7 +2029,10 @@ namespace PeepoDrumKit
 		for (const auto& item : added)
 		{
 			auto& row = rows[EnumToIndex(item.List)];
-			const Beat start = GetBeat(item), end = start + GetBeatDuration(item);
+			const Beat start = GetBeat(item);
+			if (start < Beat::Zero() || start.Ticks == I32Max)
+				return true;
+			const Beat end = start + GetBeatDuration(item);
 			if (row.Overlaps(start, end, ListIsStartAfterLastEndRequired(item.List)))
 				return true;
 			row.Destinations.emplace(start, end);
@@ -2057,6 +2060,11 @@ namespace PeepoDrumKit
 
 	void ChartTimeline::ExecuteTransformAction(ChartContext& context, TransformAction action, const TransformActionParam& param)
 	{
+		// Shortcuts and custom ratios can invoke the action without going through the menu.
+		if ((action == TransformAction::ScaleItemTime || action == TransformAction::ScaleRangeTime) &&
+			!TransformActionParam::CanScaleTime(param.TimeRatio[0], param.TimeRatio[1]))
+			return;
+
 		ChartCourse& course = *context.ChartSelectedCourse;
 		auto canApplyTransform = [&](const ScaleChartItemRatios& ratios, const auto& removed, const auto& added)
 		{
@@ -2132,7 +2140,6 @@ namespace PeepoDrumKit
 		} break;
 		case TransformAction::ScaleItemTime:
 		{
-			assert(param.TimeRatio[1] != 0);
 			if (param.TimeRatio[0] == param.TimeRatio[1] && !*Settings.General.TransformScale_QuantizeToGrid)
 				break;
 			size_t selectedItemCount = 0; ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it) { selectedItemCount++; });
@@ -2238,7 +2245,6 @@ namespace PeepoDrumKit
 		} break;
 		case TransformAction::ScaleRangeTime:
 		{
-			assert(param.TimeRatio[1] != 0);
 			if (param.TimeRatio[0] == param.TimeRatio[1] && !*Settings.General.TransformScale_QuantizeToGrid)
 				break;
 			if (!context.RangeSelection.IsActiveAndHasEnd())
@@ -2258,8 +2264,9 @@ namespace PeepoDrumKit
 			auto getRangeSideToFtr = [&](Beat origBeat) { return (origBeat >= latestBeat) ? RangeSide::Future : (origBeat >= firstBeat) ? RangeSide::Present : RangeSide::Past; };
 
 			const auto scaleBeatIn = [&](const auto& beat) { return scale(beat, firstBeat, r.ratioBeat) + (firstBeat - minBeatAfter); };
-			const auto scaleBeatAfter = [&](const auto& beat) { return beat + maxBeatAfter - latestBeat + (firstBeat - minBeatAfter); };
+			const auto scaleBeatAfter = [&](const auto& beat) { return beat + (maxBeatAfter - latestBeat) + (firstBeat - minBeatAfter); };
 
+			b8 collapsedEvent = false;
 			std::vector<GenericListStructWithType> itemsToRemove;
 			std::vector<GenericListStructWithType> itemsToAdd;
 			ForEachChartItem(course, [&](const ForEachChartItemData& it)
@@ -2320,8 +2327,9 @@ namespace PeepoDrumKit
 
 						if (hasPresent) {
 							auto maxSidePrs = RangeSide::Present;
-							const Beat roundedBeatMin = r.quantizeItem ? RoundBeatToCurrentGrid(origBeatMin) : origBeatMin;
-							const Beat roundedBeatMax = r.quantizeItem ? RoundBeatToCurrentGrid(origBeatMax) : origBeatMax;
+							// Only snap endpoints inside the range. An open-ended event uses I32Max for its end.
+							const Beat roundedBeatMin = r.quantizeItem && origBeatMin >= firstBeat ? RoundBeatToCurrentGrid(origBeatMin) : origBeatMin;
+							const Beat roundedBeatMax = r.quantizeItem && origBeatMax <= latestBeat ? RoundBeatToCurrentGrid(origBeatMax) : origBeatMax;
 							Beat beatHeadPrs = scaleBeatIn(std::max(firstBeat, roundedBeatMin));
 							Beat beatEndPrs = scaleBeatIn(std::min(latestBeat, roundedBeatMax));
 							Beat beatMinPrs = std::min(beatHeadPrs, beatEndPrs), beatMaxPrs = std::max(beatHeadPrs, beatEndPrs); // handle reversing
@@ -2356,7 +2364,9 @@ namespace PeepoDrumKit
 					};
 
 					Beat origBeatDuration = GetBeatDuration(itemToRemove);
-					if (!ListIsItemEndBounded(it.List)) {
+					// At 1:1 only the event heads move. Keep every head for the collision check, even
+					// when two adjacent changes would snap to the same beat.
+					if (!ListIsItemEndBounded(it.List) && param.TimeRatio[0] != param.TimeRatio[1]) {
 						Beat origBeatLastEffect = GetLastEffectBeat(course, it.List, it.Index);
 						if (origBeatLastEffect > origBeat)
 							origBeatDuration = origBeatLastEffect - origBeat;
@@ -2408,6 +2418,8 @@ namespace PeepoDrumKit
 					itemsToRemove.pop_back();
 					return;
 				}
+				if (r.quantizeItem && !ListIsItemEndBounded(it.List) && itemToAdd.empty())
+					collapsedEvent = true;
 				for (auto& item : itemToAdd) {
 					if (IsNotesList(it.List))
 						item.Value.POD.Note.ClickAnimationTimeRemaining = item.Value.POD.Note.ClickAnimationTimeDuration = NoteHitAnimationDuration;
@@ -2415,6 +2427,11 @@ namespace PeepoDrumKit
 				}
 			});
 
+			if (collapsedEvent)
+			{
+				QuantizeConflictTimeRemaining = 2.5f;
+				return;
+			}
 			if (!itemsToRemove.empty() || !itemsToAdd.empty())
 			{
 				if (firstBeat != minBeatAfter) { // realign region to earliest item
@@ -3098,9 +3115,10 @@ namespace PeepoDrumKit
 			{
 				if (const auto& io = Gui::GetIO(); !io.KeyCtrl)
 				{
-					const f32& stepPercent = io.KeyAlt ? Settings.General.PlaybackSpeedStepPrecisePercent.Value
-						: io.KeyShift ? Settings.General.PlaybackSpeedStepRoughPercent.Value
-						: Settings.General.PlaybackSpeedStepPercent.Value;
+					const auto& step = io.KeyAlt ? Settings.General.PlaybackSpeedStepPrecisePercent
+						: io.KeyShift ? Settings.General.PlaybackSpeedStepRoughPercent
+						: Settings.General.PlaybackSpeedStepPercent;
+					const f32 stepPercent = (std::isfinite(step.Value) && step.Value > 0) ? step.Value : step.Default;
 
 					const f32 currentPlaybackSpeed = context.GetPlaybackSpeed();
 					f32 closetPlaybackSpeedIndex = std::round(ToPercent(currentPlaybackSpeed)) / stepPercent;

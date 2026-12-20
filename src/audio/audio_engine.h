@@ -198,6 +198,7 @@ namespace Audio
 		ChannelMixer& GetChannelMixer();
 
 	public:
+		void DebugRenderOffline(i16* outputBuffer, u32 frameCount);
 		i64 DebugGetTotalRenderedFrames() const;
 
 		struct DebugVoicesArray { Voice Slots[MaxSimultaneousVoices]; size_t Count; };

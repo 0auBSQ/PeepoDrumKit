@@ -292,7 +292,7 @@ namespace PeepoDrumKit
 					Gui::Separator();
 
 					b8 willTouchTempo = (*Settings.General.TransformScale_ByTempo || *Settings.General.TransformScale_KeepTimePosition);
-					if (Gui::MenuItem(UI_Str("ACT_TRANSFORM_RATIO_0_1"), ToShortcutString(*Settings.Input.Timeline_CompressItemTime_0To1).Data, nullptr, enabled && !willTouchTempo))
+					if (Gui::MenuItem(UI_Str("ACT_TRANSFORM_RATIO_0_1"), ToShortcutString(*Settings.Input.Timeline_CompressItemTime_0To1).Data, nullptr, enabled && TransformActionParam::CanScaleTime(0, 1)))
 						timeline.ExecuteTransformAction(context, scaleAction, param.SetTimeRatio(0, 1));
 					if (Gui::MenuItem(UI_Str("ACT_TRANSFORM_RATIO_1_1"), ToShortcutString(*Settings.Input.Timeline_QuantizeItemTime_1To1).Data, nullptr, enabled)) {
 						// temporarily force quantizing
@@ -325,7 +325,8 @@ namespace PeepoDrumKit
 
 					for (size_t i = 0; i < customRatios->size(); i++)
 					{
-						b8 canScale = (!willTouchTempo || ((*customRatios)[i].TimeRatio[0] != 0)) && ((*customRatios)[i].TimeRatio[1] != 0);
+						const auto& ratio = (*customRatios)[i].TimeRatio;
+						const b8 canScale = TransformActionParam::CanScaleTime(ratio[0], ratio[1]);
 						char label[64]; sprintf_s(label, "%s %c", UI_Str("ACT_TRANSFORM_CUSTOM_RATIO"), static_cast<char>('A' + i));
 						if (Gui::MenuItem(label, (i < ArrayCount(customBindings)) ? ToShortcutString(**customBindings[i]).Data : "", nullptr, enabled && canScale))
 							timeline.ExecuteTransformAction(context, scaleAction, param.SetTimeRatio((*customRatios)[i].TimeRatio));
@@ -1293,11 +1294,11 @@ namespace PeepoDrumKit
 
 				if (clickedYes || clickedNo || clickedCancel)
 				{
-					const b8 saveDialogCanceled = clickedYes ? !TrySaveChartOrOpenSaveAsDialog(context) : false;
+					const b8 saveFailedOrCanceled = clickedYes && !TrySaveChartOrOpenSaveAsDialog(context);
 					UpdateApplicationWindowTitle(context);
 					if (saveConfirmationPopup.OnSuccessFunction)
 					{
-						if (!clickedCancel && !saveDialogCanceled)
+						if (!clickedCancel && !saveFailedOrCanceled)
 							saveConfirmationPopup.OnSuccessFunction();
 						saveConfirmationPopup.OnSuccessFunction = {};
 					}
@@ -1425,44 +1426,67 @@ namespace PeepoDrumKit
 		context.SetSelectedChart(context.Chart.Courses.emplace_back(std::move(course)).get(), BranchType::Normal);
 	}
 
-	void ChartEditor::SaveChart(ChartContext& context, std::string_view filePath)
+	b8 ChartContext::TrySaveChartToFile(std::string_view filePath, b8 createBackup)
+	{
+		if (filePath.empty())
+			return false;
+
+		TJA::ParsedTJA tja;
+		if (!ConvertChartProjectToTJA(Chart, tja))
+			return false;
+
+		// Stage Save As paths in the export. A failed write must leave the live project untouched.
+		const std::string destination(filePath);
+		if (destination != ChartFilePath)
+		{
+			auto rebase = [&](std::string& mediaPath)
+			{
+				if (mediaPath.empty())
+					return;
+				if (auto path = Path::TryRemakeRelative(mediaPath, ChartFilePath, destination); !path.empty())
+					mediaPath = Path::NormalizeInPlace(path);
+			};
+			rebase(tja.Metadata.WAVE);
+			rebase(tja.Metadata.PREIMAGE);
+		}
+
+		std::string text;
+		TJA::ConvertParsedToText(tja, text, TJA::Encoding::UTF8);
+		if (text.empty())
+			return false;
+
+		if (createBackup && File::Exists(destination))
+		{
+			const std::string backup = destination + ".bak";
+			if (!File::Exists(backup) && !File::Copy(destination, backup))
+				return false;
+		}
+		if (!File::WriteAllBytesAtomically(destination, text))
+			return false;
+
+		Chart.SongFileName = std::move(tja.Metadata.WAVE);
+		Chart.SongJacket = std::move(tja.Metadata.PREIMAGE);
+		ChartFilePath = destination;
+		Undo.ClearChangesWereMade();
+		PersistentApp.RecentFiles.Add(destination);
+		return true;
+	}
+
+	b8 ChartEditor::SaveChart(ChartContext& context, std::string_view filePath)
 	{
 		if (filePath.empty())
 			filePath = context.ChartFilePath;
 
-		assert(!filePath.empty());
-		if (!filePath.empty())
+		if (!context.TrySaveChartToFile(filePath, createBackupOfOriginalTJABeforeOverwriteSave))
 		{
-			if (filePath != context.ChartFilePath) {
-				// prevent absolute or wrong relative resource path
-				if (auto path = Path::TryRemakeRelative(context.Chart.SongFileName, context.ChartFilePath, filePath); !path.empty())
-					context.Chart.SongFileName = Path::NormalizeInPlace(path);
-				if (auto path = Path::TryRemakeRelative(context.Chart.SongJacket, context.ChartFilePath, filePath); !path.empty())
-					context.Chart.SongJacket = Path::NormalizeInPlace(path);
-			}
-
-			TJA::ParsedTJA tja;
-			ConvertChartProjectToTJA(context.Chart, tja);
-			std::string tjaText;
-			TJA::ConvertParsedToText(tja, tjaText, TJA::Encoding::UTF8);
-
-			// TODO: Proper async file saving by copying in-memory
-			if (createBackupOfOriginalTJABeforeOverwriteSave)
-			{
-				static constexpr b8 overwriteExisting = false;
-				const std::string originalFileBackupPath { std::string(filePath).append(".bak") };
-
-				File::Copy(filePath, originalFileBackupPath, overwriteExisting);
-				createBackupOfOriginalTJABeforeOverwriteSave = false;
-			}
-
-			File::WriteAllBytes(filePath, tjaText);
-
-			context.ChartFilePath = filePath;
-			context.Undo.ClearChangesWereMade();
-
-			PersistentApp.RecentFiles.Add(std::string { filePath });
+			const std::string message = "Could not save the chart to\n\"" + std::string(filePath) +
+				"\"\n\nYour edits are still open. Check the destination and its permissions, or use Save As to choose another location.";
+			Shell::ShowMessageBox(message, "Peepo Drum Kit - Save failed",
+				Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Error, ApplicationHost::GlobalState.NativeWindowHandle);
+			return false;
 		}
+		createBackupOfOriginalTJABeforeOverwriteSave = false;
+		return true;
 	}
 
 	b8 ChartEditor::OpenChartSaveAsDialog(ChartContext& context)
@@ -1484,17 +1508,14 @@ namespace PeepoDrumKit
 		if (fileDialog.OpenSave() != Shell::FileDialogResult::OK)
 			return false;
 
-		SaveChart(context, fileDialog.OutFilePath);
-		return true;
+		return SaveChart(context, fileDialog.OutFilePath);
 	}
 
 	b8 ChartEditor::TrySaveChartOrOpenSaveAsDialog(ChartContext& context)
 	{
 		if (context.ChartFilePath.empty())
 			return OpenChartSaveAsDialog(context);
-		else
-			SaveChart(context);
-		return true;
+		return SaveChart(context);
 	}
 
 	void ChartEditor::StartAsyncImportingChartFile(std::string_view absoluteChartFilePath)

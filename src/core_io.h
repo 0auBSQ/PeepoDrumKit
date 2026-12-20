@@ -70,6 +70,7 @@ namespace File
 	b8 WriteAllBytes(std::string_view filePath, const void* fileContent, size_t fileSize);
 	b8 WriteAllBytes(std::string_view filePath, const UniqueFileContent& uniqueFileContent);
 	b8 WriteAllBytes(std::string_view filePath, const std::string_view textFileContent);
+	b8 WriteAllBytesAtomically(std::string_view filePath, std::string_view textFileContent);
 
 	b8 Exists(std::string_view filePath);
 	b8 Copy(std::string_view source, std::string_view destination, b8 overwriteExisting = false);

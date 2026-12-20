@@ -215,6 +215,12 @@ namespace PeepoDrumKit
 	union TransformActionParam
 	{
 		struct { i32 TimeRatio[2]; };
+		static b8 CanScaleTime(i32 numerator, i32 denominator)
+		{
+			// Tempo scaling can invert the ratio. Both components must also have a representable magnitude.
+			const b8 touchesTempo = *Settings.General.TransformScale_ByTempo || *Settings.General.TransformScale_KeepTimePosition;
+			return denominator != 0 && (numerator != 0 || !touchesTempo) && numerator != I32Min && denominator != I32Min;
+		}
 		inline TransformActionParam& SetTimeRatio(i32 numerator, i32 denominator) { TimeRatio[0] = numerator; TimeRatio[1] = denominator; return *this; }
 		inline TransformActionParam& SetTimeRatio(const ivec2& ratio) { return SetTimeRatio(ratio[0], ratio[1]); }
 	};

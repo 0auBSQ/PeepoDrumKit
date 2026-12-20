@@ -87,6 +87,8 @@ namespace PeepoDrumKit
 		Beat GetUsedBeatDurationFast(const ChartCourse& course) const { return Chart.GetUsedBeatDurationFast(course); }
 
 		void ResetChartsCompared() { ChartsCompared = { { ChartSelectedCourse, { ChartSelectedBranch } } }; CompareMode = false; }
+		b8 TrySaveChartToFile(std::string_view filePath, b8 createBackup);
+
 		void ReplaceChart(ChartProject&& chart, std::string filePath)
 		{
 			// Read the old tempo map and song offset before releasing the courses that own them.

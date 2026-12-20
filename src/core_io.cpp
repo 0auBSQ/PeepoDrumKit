@@ -84,7 +84,8 @@ namespace Path
 
 	b8 IsDirectory(std::string_view filePath)
 	{
-		return std::filesystem::is_directory(u8path(filePath));
+		std::error_code ec;
+		return std::filesystem::is_directory(u8path(filePath), ec);
 	}
 
 	std::string TryMakeAbsolute(std::string_view relativePath, std::string_view baseFileOrDirectory)
@@ -106,7 +107,11 @@ namespace Path
 
 		auto absoluteFsPath = u8path(absolutePath);
 		auto relativePath = std::filesystem::relative(absoluteFsPath, basePath, ec);
-		return !CHECK_EC(ec) ? relativePath.u8string() : "";
+		// Media may be offline or inaccessible during Save As. Preserve its relative location
+		// even when Windows cannot resolve the paths on disk.
+		if (ec)
+			relativePath = absoluteFsPath.lexically_normal().lexically_relative(basePath.lexically_normal());
+		return relativePath.u8string();
 	}
 
 	std::string TryRemakeRelative(std::string_view path, std::string_view oldBaseFileOrDirectory, std::string_view newBaseFileOrDirectory)
@@ -189,6 +194,50 @@ namespace File
 	b8 WriteAllBytes(std::string_view filePath, const std::string_view textFileContent)
 	{
 		return WriteAllBytes(filePath, textFileContent.data(), textFileContent.size());
+	}
+
+	b8 WriteAllBytesAtomically(std::string_view filePath, std::string_view textFileContent)
+	{
+		if (filePath.empty())
+			return false;
+
+		// Keep the temporary file on the destination volume so the final rename never copies data.
+		GUID id {};
+		wchar_t name[39] {};
+		if (FAILED(::CoCreateGuid(&id)) || !::StringFromGUID2(id, name, ArrayCountI32(name)))
+			return false;
+		const auto destination = u8path(filePath);
+		const auto temporary = destination.parent_path() / (std::wstring(name) + L".tmp");
+		HANDLE file = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (file == INVALID_HANDLE_VALUE)
+			return false;
+
+		b8 saved = false;
+		defer
+		{
+			if (file != INVALID_HANDLE_VALUE)
+				::CloseHandle(file);
+			if (!saved)
+				::DeleteFileW(temporary.c_str());
+		};
+
+		while (!textFileContent.empty())
+		{
+			const DWORD count = static_cast<DWORD>(Min<size_t>(textFileContent.size(), 1024 * 1024));
+			DWORD written = 0;
+			if (!::WriteFile(file, textFileContent.data(), count, &written, nullptr) || written != count)
+				return false;
+			textFileContent.remove_prefix(written);
+		}
+		if (!::FlushFileBuffers(file))
+			return false;
+		const BOOL closed = ::CloseHandle(file);
+		file = INVALID_HANDLE_VALUE;
+		if (!closed)
+			return false;
+
+		saved = ::MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+		return saved;
 	}
 
 	b8 Exists(std::string_view filePath)

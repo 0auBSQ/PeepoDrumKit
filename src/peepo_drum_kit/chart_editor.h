@@ -53,7 +53,7 @@ namespace PeepoDrumKit
 
 		void CreateNewChart(ChartContext& context);
 		void CreateNewDifficulty(ChartContext& context, DifficultyType difficulty);
-		void SaveChart(ChartContext& context, std::string_view filePath = "");
+		b8 SaveChart(ChartContext& context, std::string_view filePath = "");
 		b8 OpenChartSaveAsDialog(ChartContext& context);
 		b8 TrySaveChartOrOpenSaveAsDialog(ChartContext& context);
 

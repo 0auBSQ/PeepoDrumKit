@@ -198,7 +198,7 @@ namespace Audio
 			return lerpVolume;
 		}
 
-		void CallbackApplyVoiceVolumeAndMixTempBufferIntoOutput(f32* outputBuffer, const i64 frameCount, const VoiceData& voiceData, const u32 sampleRate)
+		void CallbackApplyVoiceVolumeAndMixTempBufferIntoOutput(f32* outputBuffer, const i64 frameCount, const VoiceData& voiceData, const u32 sampleRate, f32 playbackSpeed = 1.0f)
 		{
 			const f32 voiceVolume = voiceData.Volume * GetSourceBaseVolume(voiceData.Source);
 			const f32 startVolume = voiceData.VolumeMap.StartVolume;
@@ -221,9 +221,9 @@ namespace Audio
 				const i64 volumeMapStartFrame = voiceData.VolumeMap.StartFrame;
 				const i64 volumeMapEndFrame = voiceData.VolumeMap.EndFrame;
 
-				if (voiceData.Flags & VoiceFlags_VariablePlaybackSpeed)
+				if (playbackSpeed != 1.0f)
 				{
-					const Time frameDuration = FramesToTime(1, sampleRate) * voiceData.PlaybackSpeed;
+					const Time frameDuration = FramesToTime(1, sampleRate) * playbackSpeed;
 					const Time bufferDuration = Time::FromSec(frameDuration.ToSec() * frameCount);
 					const Time voiceStartTime = Time::FromSec(voiceData.TimePositionSec) - bufferDuration;
 
@@ -331,8 +331,13 @@ namespace Audio
 
 		void CallbackProcessVariableSpeedVoiceSamples(f32* outputBuffer, const u32 bufferFrameCount, const b8 playPastEnd, const b8 hasReachedEnd, VoiceData& voiceData, SourceData* sourceData)
 		{
+			// A stopped voice contributes silence and keeps its playhead until the rate changes.
+			const f32 playbackSpeed = voiceData.PlaybackSpeed.load();
+			if (playbackSpeed == 0.0f)
+				return;
+
 			const u32 sampleRate = (sourceData != nullptr) ? sourceData->Buffer.SampleRate : OutputSampleRate;
-			const f64 bufferDurationSec = (FramesToTime(bufferFrameCount, sampleRate).ToSec() * voiceData.PlaybackSpeed);
+			const f64 bufferDurationSec = FramesToTime(bufferFrameCount, sampleRate).ToSec() * playbackSpeed;
 
 			const i16* rawSamples = (sourceData != nullptr) ? sourceData->Buffer.InterleavedSamples.get() : nullptr;
 
@@ -342,8 +347,8 @@ namespace Audio
 				return;
 			}
 
-			const f64 sampleDurationSec = (1.0 / static_cast<i64>(sampleRate)) * voiceData.PlaybackSpeed;
-			const i64 framesRead = static_cast<i64>(Round(bufferDurationSec / sampleDurationSec));
+			const f64 sampleDurationSec = static_cast<f64>(playbackSpeed) / sampleRate;
+			const i64 framesRead = bufferFrameCount;
 
 			const size_t providerSampleCount = sourceData->Buffer.SampleCount();
 			const u32 providerChannelCount = sourceData->Buffer.ChannelCount;
@@ -378,7 +383,7 @@ namespace Audio
 			if (hasReachedEnd && !playPastEnd)
 				voiceData.TimePositionSec = (voiceData.Flags & VoiceFlags_Looping) ? 0.0 : FramesToTime(sourceData->Buffer.FrameCount, sampleRate).ToSec();
 
-			CallbackApplyVoiceVolumeAndMixTempBufferIntoOutput(outputBuffer, framesRead, voiceData, sampleRate);
+			CallbackApplyVoiceVolumeAndMixTempBufferIntoOutput(outputBuffer, framesRead, voiceData, sampleRate, playbackSpeed);
 		}
 
 		template <typename T>
@@ -805,6 +810,13 @@ namespace Audio
 		return impl->ChannelMixer;
 	}
 
+	void AudioEngine::DebugRenderOffline(i16* outputBuffer, u32 frameCount)
+	{
+		assert(!impl->IsStreamOpenRunning);
+		if (!impl->IsStreamOpenRunning)
+			impl->RenderAudioCallback(outputBuffer, frameCount, OutputChannelCount);
+	}
+
 	i64 AudioEngine::DebugGetTotalRenderedFrames() const
 	{
 		return impl->TotalRenderedFrames;
@@ -903,6 +915,9 @@ namespace Audio
 
 	void Voice::SetPlaybackSpeed(f32 value)
 	{
+		if (!std::isfinite(value))
+			return;
+
 		auto& impl = Engine.impl;
 
 		if (VoiceData* voice = impl->TryGetVoiceData(Handle); voice != nullptr)
