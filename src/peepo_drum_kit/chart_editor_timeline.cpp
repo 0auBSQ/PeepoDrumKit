@@ -2046,15 +2046,18 @@ namespace PeepoDrumKit
 			std::set<Beat> Removed;
 			std::map<Beat, Beat> Destinations;
 
-			b8 Overlaps(Beat start, Beat end, b8 includeTail) const
+			b8 Overlaps(GenericList list, Beat start, Beat end) const
 			{
+				// Undo keys events by start beat. Include zero-length events at
+				// another event's head even on rows whose intervals may touch.
+				const auto separated = GetCheckNoOverlappingBeat(ListIsStartAfterLastEndRequired(list), true, true);
 				const auto next = Destinations.lower_bound(start);
-				if (next != Destinations.end() && (start == next->first || end > next->first || (includeTail && end == next->first)))
+				if (next != Destinations.end() && !separated(start, end, next->first, next->second))
 					return true;
 				if (next == Destinations.begin())
 					return false;
-				const Beat previousEnd = std::prev(next)->second;
-				return includeTail ? previousEnd >= start : previousEnd > start;
+				const auto& [previousStart, previousEnd] = *std::prev(next);
+				return !separated(previousStart, previousEnd, start, end);
 			}
 		};
 
@@ -2072,7 +2075,7 @@ namespace PeepoDrumKit
 			if (item.List == GenericList::SignatureChanges && !IsTimeSignatureSupported(item.Value.POD.Signature.Signature)) return true;
 			const Beat end = start + GetBeatDuration(item);
 			if ((item.List == GenericList::GoGoRanges || (IsNotesList(item.List) && IsLongNote(item.Value.POD.Note.Type))) && end <= start) return true;
-			if (row.Overlaps(start, end, ListIsStartAfterLastEndRequired(item.List)))
+			if (row.Overlaps(item.List, start, end))
 				return true;
 			row.Destinations.emplace(start, end);
 		}
@@ -2082,12 +2085,23 @@ namespace PeepoDrumKit
 		ApplyForEachGenericList([&](GenericList list, const auto& items)
 		{
 			const auto& row = rows[EnumToIndex(list)];
-			if (conflict || row.Destinations.empty())
+			if (conflict || (row.Destinations.empty() && row.Removed.empty()))
 				return;
-			for (const auto& item : items)
+			for (size_t i = 0; i < items.size(); ++i)
 			{
-				const Beat start = GetBeat(item);
-				if (!row.Removed.count(start) && row.Overlaps(start, start + GetBeatDuration(item), ListIsStartAfterLastEndRequired(list)))
+				const Beat start = GetBeat(items[i]);
+				if (row.Removed.count(start))
+				{
+					// Imported commands can share a start. RemoveAtBeat and
+					// InsertOrUpdate cannot round-trip that group through undo.
+					if (i + 1 < items.size() && GetBeat(items[i + 1]) == start)
+					{
+						conflict = true;
+						return;
+					}
+					continue;
+				}
+				if (row.Overlaps(list, start, start + GetBeatDuration(items[i])))
 				{
 					conflict = true;
 					break;
