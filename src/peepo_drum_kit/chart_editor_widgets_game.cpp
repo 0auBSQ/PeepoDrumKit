@@ -467,21 +467,25 @@ namespace PeepoDrumKit
 			const Complex hiSpeedTail = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beatTail));
 			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beat));
 			const Complex scrollSpeedTail = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beatTail));
-			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beatTail));
+			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beat));
 			const auto scrollTypeTail = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beatTail));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
 			const Complex hiSpeedAdaptedTail = (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
+			const Tempo tempo = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beat));
+
+			// OpenTaiko uses the head BPM for NMSCROLL. Keep the stretching version for TJACOMPAT (TaikoJiro).
+			// const Tempo tempoTail = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
+			const Tempo tempoTail = (scrollType == ScrollMethod::NMSCROLL && scrollTypeTail == ScrollMethod::NMSCROLL)
+				? tempo : TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
 			perNoteFunc(ForEachNoteLaneData {
 				{
-					beat, head,
-					TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beat)),
+					beat, head, tempo,
 					hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollType,
 					SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beat)),
 				},
 				&note,
 				{
-					beatTail, tail,
-					TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail)),
+					beatTail, tail, tempoTail,
 					hiSpeedTail, scrollSpeedTail, scrollPosToView(hiSpeedAdaptedTail * scrollSpeedTail), scrollTypeTail,
 					SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beatTail)),
 				},
