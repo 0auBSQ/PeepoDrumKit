@@ -157,6 +157,11 @@ namespace PeepoDrumKit
 		return IsEnumInBound(rowType) ? ListBranchType(TimelineRowToGenericList(rowType)) : BranchType::Count;
 	}
 
+	constexpr b8 IsTimelineRowNotImplemented(TimelineRowType rowType)
+	{
+		return (rowType == TimelineRowType::Notes_Expert || rowType == TimelineRowType::Notes_Master);
+	}
+
 	struct TimelineRegion : Rect
 	{
 		b8 IsHovered = false;

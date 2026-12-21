@@ -173,16 +173,21 @@ struct enum_sequence {
 	static constexpr std::size_t size() noexcept { return sizeof...(Enums); }
 };
 
-template <typename EnumType, typename IntegerSequenceT>
+template <typename EnumType, typename IntegerSequenceT, EnumType Offset = EnumType(0)>
 struct make_enum_sequence_helper { };
 
-template <typename EnumType, typename UnderlyingType, UnderlyingType... Values>
-struct make_enum_sequence_helper<EnumType, std::integer_sequence<UnderlyingType, Values...>> {
-	using type = enum_sequence<EnumType, static_cast<EnumType>(Values)...>;
+template <typename EnumType, EnumType Offset, typename UnderlyingType, UnderlyingType... Values>
+struct make_enum_sequence_helper<EnumType, std::integer_sequence<UnderlyingType, Values...>, Offset> {
+	using type = enum_sequence<EnumType, static_cast<EnumType>(static_cast<UnderlyingType>(Offset) + Values)...>;
 };
 
-template <typename EnumType>
-using make_enum_sequence = typename make_enum_sequence_helper<EnumType, std::make_integer_sequence<std::underlying_type_t<EnumType>, static_cast<std::underlying_type_t<EnumType>>(EnumCountMember<EnumType>)>>::type;
+template <typename EnumType, EnumType From = EnumType(0), EnumType Limit = EnumCountMember<EnumType>>
+using make_enum_sequence = typename make_enum_sequence_helper<
+	EnumType,
+	std::make_integer_sequence<
+		std::underlying_type_t<EnumType>, static_cast<std::underlying_type_t<EnumType>>(Limit) - static_cast<std::underlying_type_t<EnumType>>(From)>,
+	From
+>::type;
 
 template <template <auto> typename EnumToType, typename T, typename EnumType, EnumType... Values>
 constexpr EnumType FirstMatchEnumToType(enum_sequence<EnumType, Values...>)

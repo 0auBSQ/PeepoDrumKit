@@ -314,10 +314,38 @@ namespace PeepoDrumKit
 			: Camera(camera), RowHeight(GuiScale(TimelineRowHeight) * camera.ZoomCurrent.y),
 			  NotesHeight(GuiScale(TimelineRowHeightNotes) * camera.ZoomCurrent.y) {}
 
+		// Calculate row count by type at compile-time
+		struct RowHeightFactors {
+			i32 Rows, Notes;
+			constexpr f32 GetHeight(f32 rowHeight, f32 notesHeight) const { return Rows * rowHeight + Notes * notesHeight; }
+		};
+
+		static constexpr RowHeightFactors GetRowHeightFactors(TimelineRowType type)
+		{
+			if (IsTimelineRowNotImplemented(type)) return { 0, 0 }; // no points to show as there are many rows needed to be added
+			if (type == TimelineRowType::Notes_Normal) return { 0, 1 };
+			return RowHeightFactors{ 1, 0 };
+		}
+
+		template <TimelineRowType... RowTypes>
+		static constexpr RowHeightFactors GetTotalRowHeightFactors(enum_sequence<TimelineRowType, RowTypes...>)
+		{
+			return {
+				ForceConsteval<(0 + ... + GetRowHeightFactors(RowTypes).Rows)>,
+				ForceConsteval<(0 + ... + GetRowHeightFactors(RowTypes).Notes)> };
+		}
+		template <TimelineRowType From = TimelineRowType(0), TimelineRowType Limit = TimelineRowType::Count>
+		static constexpr RowHeightFactors GetTotalRowHeightFactors() { return GetTotalRowHeightFactors(make_enum_sequence<TimelineRowType, From, Limit>{}); }
+
+		constexpr f32 GetRowHeight(TimelineRowType rowType) const { return GetRowHeightFactors(rowType).GetHeight(RowHeight, NotesHeight); }
+		template <TimelineRowType From = TimelineRowType(0), TimelineRowType Limit = TimelineRowType::Count>
+		constexpr f32 GetTotalRowHeight() { return GetTotalRowHeightFactors<From, Limit>().GetHeight(RowHeight, NotesHeight); }
+
 		const TimelineCamera& Camera;
 		f32 RowHeight, NotesHeight;
-		f32 PinnedHeight = (PinnedRowCount - 1) * RowHeight + NotesHeight;
-		f32 ScrollingHeight = (EnumCount<TimelineRowType> - PinnedRowCount) * RowHeight;
+		f32 TotalRowHeight = GetTotalRowHeight();
+		f32 ScrollingHeight = GetTotalRowHeight<TimelineRowType(PinnedRowCount)>();
+		f32 PinnedHeight = TotalRowHeight - ScrollingHeight;
 
 		f32 MaxScroll(f32 contentHeight) const
 		{
@@ -362,9 +390,11 @@ namespace PeepoDrumKit
 		f32 top = 0.0f;
 		for (TimelineRowType rowType = {}; rowType < TimelineRowType::Count; IncrementEnum(rowType))
 		{
+			const f32 height = layout.GetRowHeight(rowType); // hidden rows
+			if (height == 0)
+				continue;
 			const b8 pinned = rowType <= TimelineRowLayout::LastPinnedRow;
 			const f32 localY = pinned ? top : top - timeline.Camera.PositionCurrent.y;
-			const f32 height = rowType == TimelineRowType::Notes_Normal ? layout.NotesHeight : layout.RowHeight;
 			const f32 clipTop = pinned ? 0.0f : layout.PinnedHeight;
 			const f32 clipBottom = pinned ? Min(layout.PinnedHeight, contentHeight) : contentHeight;
 			perRowFunc(ForEachRowData { rowType, localY, height, clipTop, clipBottom, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
@@ -3886,7 +3916,7 @@ namespace PeepoDrumKit
 					const vec2 screenSpaceTextPosition = rowTopLeft + vec2((Gui::GetStyle().FramePadding.x * 2.0f), Floor((rowIt.LocalHeight * 0.5f) - (textHeight * 0.5f)));
 
 					// HACK: Use TextDisable for now to make it clear that these aren't really implemented yet
-					const b8 isThisRowImplemented = !(rowIt.RowType == TimelineRowType::Notes_Expert || rowIt.RowType == TimelineRowType::Notes_Master);
+					const b8 isThisRowImplemented = !IsTimelineRowNotImplemented(rowIt.RowType);
 
 					Gui::DisableFontPixelSnap(true);
 					Gui::BeginDisabled(!isThisRowImplemented);
