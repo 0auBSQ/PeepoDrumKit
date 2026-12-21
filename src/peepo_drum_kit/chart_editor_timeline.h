@@ -266,8 +266,22 @@ namespace PeepoDrumKit
 			inline Beat GetMin() const { return ClampBot(Min(CursorBeatHead, CursorBeatTail), Beat::Zero()); }
 			inline Beat GetMax() const { return ClampBot(Max(CursorBeatHead, CursorBeatTail), Beat::Zero()); }
 		} LongNotePlacement = {};
-		b8 PlaceBalloonBindingDownThisFrame = false, PlaceBalloonBindingDownLastFrame = false;
-		b8 PlaceDrumrollBindingDownThisFrame = false, PlaceDrumrollBindingDownLastFrame = false;
+
+		struct PlaceBindings {
+			b8 Balloon, Drumroll, RollPa, RollClap;
+			constexpr b8 AnyRollNonBalloon() const { return Drumroll || RollPa || RollClap; }
+			constexpr b8 AnyRoll() const { return Balloon || AnyRollNonBalloon(); }
+
+			constexpr PlaceBindings PressedSince(const PlaceBindings& last) const
+			{
+				return { !last.Balloon && Balloon, !last.Drumroll && Drumroll, !last.RollPa && RollPa, !last.RollClap && RollClap };
+			}
+			constexpr PlaceBindings ReleasedSince(const PlaceBindings& last) const
+			{
+				return last.PressedSince(*this);
+			}
+		};
+		PlaceBindings PlaceBindingsDownThisFrame = {}, PlaceBindingsDownLastFrame = {};
 
 		enum class BoxSelectionAction : u8 { Clear, Add, Sub, XOR };
 		static constexpr BoxSelectionAction GetBoxSelectionAction(const ImGuiIO& io)

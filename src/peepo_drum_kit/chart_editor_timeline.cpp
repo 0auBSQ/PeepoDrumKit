@@ -3421,12 +3421,11 @@ namespace PeepoDrumKit
 				return false;
 			};
 
-			PlaceBalloonBindingDownLastFrame = PlaceBalloonBindingDownThisFrame;
-			PlaceBalloonBindingDownThisFrame = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteBalloon, InputModifierBehavior::Relaxed);
-			PlaceDrumrollBindingDownLastFrame = PlaceDrumrollBindingDownThisFrame;
-			const bool rollPa = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollPa);
-			const bool rollClap = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollClap);
-			PlaceDrumrollBindingDownThisFrame = hasTimelineOrGamePreviewFocus && (rollPa || rollClap || Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed));
+			PlaceBindingsDownLastFrame = PlaceBindingsDownThisFrame;
+			PlaceBindingsDownThisFrame.Balloon = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteBalloon, InputModifierBehavior::Relaxed);
+			PlaceBindingsDownThisFrame.RollPa = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollPa, InputModifierBehavior::Relaxed);
+			PlaceBindingsDownThisFrame.RollClap = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollClap, InputModifierBehavior::Relaxed);
+			PlaceBindingsDownThisFrame.Drumroll = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed);
 			if (hasTimelineOrGamePreviewFocus)
 			{
 				if (updateNotePlacementBinding(*Settings.Input.Timeline_PlaceNoteDon, ToBigNoteIf(NoteType::Don, Gui::GetIO().KeyAlt)))
@@ -3434,11 +3433,13 @@ namespace PeepoDrumKit
 				if (updateNotePlacementBinding(*Settings.Input.Timeline_PlaceNoteKa, ToBigNoteIf(NoteType::Ka, Gui::GetIO().KeyAlt)))
 					Gui::SetKeyOwner(ImGuiKey_ModAlt, Gui::GetItemID());
 
-				if (PlaceBalloonBindingDownThisFrame || PlaceDrumrollBindingDownThisFrame)
+				if (PlaceBindingsDownThisFrame.AnyRoll())
 				{
+					const auto& down = PlaceBindingsDownThisFrame;
 					const Beat cursorBeat = context.GetIsPlayback() ? RoundBeatToCurrentGrid(context.GetCursorBeat()) : FloorBeatToCurrentGrid(context.GetCursorBeat());
-					LongNotePlacement.NoteType = rollPa ? NoteType::RollPa : rollClap ? NoteType::RollClap
-						: ToBigNoteIf(PlaceBalloonBindingDownThisFrame ? NoteType::Balloon : NoteType::Drumroll, Gui::GetIO().KeyAlt);
+					LongNotePlacement.NoteType = down.RollPa ? NoteType::RollPa
+						: down.RollClap ? NoteType::RollClap
+						: ToBigNoteIf(down.Balloon ? NoteType::Balloon : NoteType::Drumroll, Gui::GetIO().KeyAlt);
 					if (!LongNotePlacement.IsActive)
 					{
 						LongNotePlacement.IsActive = true;
@@ -3479,8 +3480,11 @@ namespace PeepoDrumKit
 			};
 
 			const b8 activeFocusedAndHasLength = hasTimelineOrGamePreviewFocus && LongNotePlacement.IsActive && (LongNotePlacement.CursorBeatHead != LongNotePlacement.CursorBeatTail);
-			if (PlaceBalloonBindingDownLastFrame && !PlaceBalloonBindingDownThisFrame) { if (activeFocusedAndHasLength) placeLongNoteOnBindingRelease(LongNotePlacement.NoteType); LongNotePlacement = {}; }
-			if (PlaceDrumrollBindingDownLastFrame && !PlaceDrumrollBindingDownThisFrame) { if (activeFocusedAndHasLength) placeLongNoteOnBindingRelease(LongNotePlacement.NoteType); LongNotePlacement = {}; }
+			if (PlaceBindingsDownThisFrame.ReleasedSince(PlaceBindingsDownLastFrame).AnyRoll()) {
+				if (activeFocusedAndHasLength)
+					placeLongNoteOnBindingRelease(LongNotePlacement.NoteType);
+				LongNotePlacement = {};
+			}
 
 			if (hasTimelineOrGamePreviewFocus)
 			{
