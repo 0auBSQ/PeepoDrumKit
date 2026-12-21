@@ -1,4 +1,5 @@
 #include "chart_editor_graphics.h"
+#include "chart_editor_theme.h"
 #include "core_io.h"
 #include <thread>
 #include <future>
@@ -9,6 +10,42 @@
 
 namespace PeepoDrumKit
 {
+	u32 BongoHitColor(BongoHit hit)
+	{
+		switch (hit)
+		{
+		case BongoHit::Red: return IM_COL32(255, 46, 29, 255);
+		case BongoHit::Yellow: return IM_COL32(255, 210, 20, 255);
+		case BongoHit::Pink: return IM_COL32(248, 30, 206, 255);
+		case BongoHit::Clap: return IM_COL32(18, 221, 239, 255);
+		default: return NoteColorWhite;
+		}
+	}
+
+	SprID BongoNoteSprite(SprGroup group, BongoHit hit, b8 body)
+	{
+		const bool timeline = group == SprGroup::Timeline;
+		if (body)
+		{
+			switch (hit)
+			{
+			case BongoHit::Red: return timeline ? SprID::Timeline_Bongo_RollPoLong : SprID::Game_Bongo_RollPoLong;
+			case BongoHit::Yellow: return timeline ? SprID::Timeline_Bongo_RollPaLong : SprID::Game_Bongo_RollPaLong;
+			case BongoHit::Pink: return timeline ? SprID::Timeline_Bongo_RollDoubleLong : SprID::Game_Bongo_RollDoubleLong;
+			case BongoHit::Clap: return timeline ? SprID::Timeline_Bongo_RollClapLong : SprID::Game_Bongo_RollClapLong;
+			default: return SprID::Count;
+			}
+		}
+		switch (hit)
+		{
+		case BongoHit::Red: return timeline ? SprID::Timeline_Bongo_Po : SprID::Game_Bongo_Po;
+		case BongoHit::Yellow: return timeline ? SprID::Timeline_Bongo_Pa : SprID::Game_Bongo_Pa;
+		case BongoHit::Pink: return timeline ? SprID::Timeline_Bongo_Double : SprID::Game_Bongo_Double;
+		case BongoHit::Clap: return timeline ? SprID::Timeline_Bongo_Clap : SprID::Game_Bongo_Clap;
+		default: return SprID::Count;
+		}
+	}
+
 	static constexpr b8 CompileTimeValidateSprDescTable()
 	{
 		for (size_t i = 0; i < ArrayCount(SprDescTable); i++)

@@ -195,11 +195,14 @@ namespace PeepoDrumKit
 		}
 	}
 
-	static void DrawGamePreviewNote(ChartGraphicsResources& gfx, const GameCamera& camera, ImDrawList* drawList, vec2 center, Tempo tempo, vec2 scrollDirection, NoteType noteType, Time currentTime,
+	static void DrawGamePreviewNote(ChartGraphicsResources& gfx, const GameCamera& camera, ImDrawList* drawList, vec2 center, Tempo tempo, vec2 scrollDirection, NoteType noteType, TJA::GameType game, Time currentTime,
 		const NoteHitPathAnimationData& hitAnimation = {}, i32 nLanes = 1, i32 iLane = 0)
 	{
 		SprID spr = SprID::Count;
-		switch (noteType)
+		const auto hit = GetBongoHit(noteType, game);
+		if (hit != BongoHit::None)
+			spr = BongoNoteSprite(SprGroup::Game, hit);
+		else switch (noteType)
 		{
 		case NoteType::Don: { spr = SprID::Game_Note_Don; } break;
 		case NoteType::DonBig: { spr = SprID::Game_Note_DonBig; } break;
@@ -207,7 +210,9 @@ namespace PeepoDrumKit
 		case NoteType::Ka: { spr = SprID::Game_Note_Ka; } break;
 		case NoteType::KaBig: { spr = SprID::Game_Note_KaBig; } break;
 		case NoteType::KaBigHand: { spr = (hitAnimation.HasBeenHit ? SprID::Game_Note_KaBig : SprID::Game_Note_KaHand); } break;
+		case NoteType::RollPa:
 		case NoteType::Drumroll: { spr = SprID::Game_Note_Drumroll; } break;
+		case NoteType::RollClap:
 		case NoteType::DrumrollBig: { spr = SprID::Game_Note_DrumrollBig; } break;
 		case NoteType::Balloon: { spr = SprID::Game_Note_Balloon; } break;
 		case NoteType::BalloonSpecial: { spr = SprID::Game_Note_BalloonSpecial; } break;
@@ -221,6 +226,7 @@ namespace PeepoDrumKit
 		if (noteType == NoteType::Balloon) { /* ... */ }
 
 		if (IsHandNote(noteType)) {
+			const f32 scale = hit != BongoHit::None ? gfx.GetInfo(spr).SourceSize.y / 160.0f : 1.0f;
 			static constexpr f32 armMovePeriod = 0.25;
 			static constexpr f32 armMoveMax = 20;
 			static constexpr f32 armMoveHit = 5;
@@ -234,7 +240,7 @@ namespace PeepoDrumKit
 					: flip.x * armMoveMax * amplitude;
 				gfx.DrawSprite(drawList, SprID::Game_Note_ArmDown, SprTransform::FromCenter(
 					camera.WorldToScreenSpace({ center.x, center.y + armMove }),
-					flip * camera.WorldToScreenScale(1.0f), hitAnimation.HandRotate));
+					flip * camera.WorldToScreenScale(scale), hitAnimation.HandRotate));
 			};
 			if (iLane != nLanes - 1 || nLanes == 1) { // always show arms when not in comparison mode
 				drawArm({ 1, 1 });
@@ -247,6 +253,14 @@ namespace PeepoDrumKit
 			center.y += hitAnimation.HandSquashYOffset;
 		}
 
+		// Keep Po and Pa facing the same way even on reversed scrolls.
+		if (hit != BongoHit::None)
+		{
+			gfx.DrawSprite(drawList, spr, SprTransform::FromCenter(camera.WorldToScreenSpace(center),
+				vec2(camera.WorldToScreenScale(1.0f), camera.WorldToScreenScale(hitAnimation.HandSquashScale))));
+			return;
+		}
+
 		const auto [angle, mirror] = GetNoteFaceRotationMirror(tempo, scrollDirection, noteType);
 		gfx.DrawSprite(drawList, spr, SprTransform::FromCenter(
 			camera.WorldToScreenSpace(center),
@@ -254,14 +268,14 @@ namespace PeepoDrumKit
 			angle));
 	}
 
-	static void DrawGamePreviewNoteDuration(ChartGraphicsResources& gfx, const GameCamera& camera, ImDrawList* drawList, vec2 centerHead, vec2 centerTail, NoteType noteType, u32 colorTint = 0xFFFFFFFF)
+	static void DrawGamePreviewNoteDuration(ChartGraphicsResources& gfx, const GameCamera& camera, ImDrawList* drawList, vec2 centerHead, vec2 centerTail, NoteType noteType, TJA::GameType game, u32 colorTint = 0xFFFFFFFF)
 	{
-		const SprID spr = IsFuseRoll(noteType)
-			? SprID::Game_Note_FuseLong
-			: (IsBigNote(noteType) 
-				? SprID::Game_Note_DrumrollLongBig 
-				: SprID::Game_Note_DrumrollLong);
+		const auto hit = GetBongoHit(noteType, game);
+		const SprID spr = hit != BongoHit::None ? BongoNoteSprite(SprGroup::Game, hit, true)
+			: IsFuseRoll(noteType) ? SprID::Game_Note_FuseLong
+			: IsBigNote(noteType) ? SprID::Game_Note_DrumrollLongBig : SprID::Game_Note_DrumrollLong;
 		const SprInfo sprInfo = gfx.GetInfo(spr);
+		if (sprInfo.SourceSize.x <= 0.0f) return;
 
 		const f32 midScaleX = (Distance(centerTail, centerHead) / (sprInfo.SourceSize.x)) * 3.0f;
 
@@ -277,11 +291,23 @@ namespace PeepoDrumKit
 			gfx.DrawSprite(drawList, split.Quads[i]);
 	}
 
-	static void DrawGamePreviewNoteSEText(ChartGraphicsResources& gfx, const GameCamera& camera, ImDrawList* drawList, vec2 centerHead, vec2 centerTail, Tempo tempo, vec2 scrollDirection, NoteSEType seType, b8 hasHead, b8 hasEnd, b8 hasBody)
+	static void DrawGamePreviewNoteSEText(ChartGraphicsResources& gfx, const GameCamera& camera, ImDrawList* drawList, vec2 centerHead, vec2 centerTail, Tempo tempo, vec2 scrollDirection, NoteSEType seType, b8 hasHead, b8 hasEnd, b8 hasBody, BongoHit hit = BongoHit::None)
 	{
 		static constexpr f32 contentToFooterOffsetY = (GameLaneSlice.FooterCenterY() - GameLaneSlice.ContentCenterY());
 		centerHead.y += contentToFooterOffsetY;
 		centerTail.y += contentToFooterOffsetY;
+
+		if (hit != BongoHit::None)
+		{
+			if (hasHead)
+			{
+				const cstr label = hit == BongoHit::Red ? "Po" : hit == BongoHit::Yellow ? "Pa" : hit == BongoHit::Pink ? "Double" : "Clap";
+				const f32 size = camera.WorldToScreenScale(30.0f);
+				const vec2 pos = camera.WorldToScreenSpace(centerHead) - vec2(Gui::GetFont()->CalcTextSizeA(size, F32Max, -1.0f, label)) * 0.5f;
+				drawList->AddText(Gui::GetFont(), size, pos, NoteColorBlack, label);
+			}
+			return;
+		}
 
 		SprID spr = SprID::Count;
 		switch (seType)
@@ -582,7 +608,9 @@ namespace PeepoDrumKit
 			case NoteType::KaBig: { it.TempSEType = NoteSEType::KatsuBig; } break;
 			case NoteType::KaBigHand: { it.TempSEType = NoteSEType::KatsuHand; } break;
 			case NoteType::KaDon: { it.TempSEType = NoteSEType::KaDon; } break;
+			case NoteType::RollPa:
 			case NoteType::Drumroll: { it.TempSEType = NoteSEType::Drumroll; } break;
+			case NoteType::RollClap:
 			case NoteType::DrumrollBig: { it.TempSEType = NoteSEType::DrumrollBig; } break;
 			case NoteType::Balloon: { it.TempSEType = NoteSEType::Balloon; } break;
 			case NoteType::BalloonSpecial: { it.TempSEType = NoteSEType::BalloonSpecial; } break;
@@ -1043,6 +1071,8 @@ namespace PeepoDrumKit
 			const Beat drummrollHitInterval = GetGridBeatSnap(*Settings.General.DrumrollAutoHitBarDivision);
 			for (auto it = ReverseNoteDrawBuffer.rbegin(); it != ReverseNoteDrawBuffer.rend(); it++)
 			{
+				const auto game = course->GameTypeAt(it->OriginalNote->BeatTime);
+				const auto hit = GetBongoHit(it->OriginalNote->Type, game);
 				const Time timeSinceHit = TimeSinceNoteHit(it->Time, cursorTimeOrAnimated);
 				vec2 laneHeadDisplay = it->LaneHead;
 				vec2 laneTailDisplay = it->LaneTail;
@@ -1054,10 +1084,10 @@ namespace PeepoDrumKit
 						b8 afterHit = (timeSinceHit >= Time::Zero());
 						vec2 headPos = afterHit ? hitCirclePosLane : it->LaneHead; // head might be detached
 						if (IsFuseRoll(it->OriginalNote->Type) && it->HasBody)
-							DrawGamePreviewNoteDuration(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y), Camera.LaneToWorldSpace(it->LaneTail.x, it->LaneTail.y), it->OriginalNote->Type, 0xFFFFFFFF);
+							DrawGamePreviewNoteDuration(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y), Camera.LaneToWorldSpace(it->LaneTail.x, it->LaneTail.y), it->OriginalNote->Type, game);
 						if (it->HasHead || afterHit) {
 							laneHeadDisplay = headPos;
-							DrawGamePreviewNote(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(headPos.x, headPos.y), it->Tempo, it->ScrollDirectionView, it->OriginalNote->Type, cursorTimeOrAnimated);
+							DrawGamePreviewNote(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(headPos.x, headPos.y), it->Tempo, it->ScrollDirectionView, it->OriginalNote->Type, game, cursorTimeOrAnimated);
 						}
 						DrawGamePreviewNoteSEText(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(headPos.x, headPos.y), {}, it->Tempo, it->ScrollDirectionView, it->OriginalNote->TempSEType, it->HasHead || afterHit, it->HasEnd, it->HasBody);
 						if (afterHit) {
@@ -1085,12 +1115,16 @@ namespace PeepoDrumKit
 						}
 
 						const f32 hitPercentage = ConvertRangeClampOutput(0.0f, static_cast<f32>(ClampBot(maxHitCount, 4)), 0.0f, 1.0f, static_cast<f32>(drumrollHitsSoFar));
-						const u32 hitNoteColor = InterpolateDrumrollHitColor(it->OriginalNote->Type, hitPercentage);
 						if (it->HasBody)
-							DrawGamePreviewNoteDuration(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y), Camera.LaneToWorldSpace(it->LaneTail.x, it->LaneTail.y), it->OriginalNote->Type, hitNoteColor);
+						{
+							const vec2 head = Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y);
+							const vec2 tail = Camera.LaneToWorldSpace(it->LaneTail.x, it->LaneTail.y);
+							DrawGamePreviewNoteDuration(context.Gfx, Camera, drawList, head, tail, it->OriginalNote->Type, game,
+								InterpolateDrumrollHitColor(it->OriginalNote->Type, hitPercentage));
+						}
 						if (it->HasHead)
-							DrawGamePreviewNote(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y), it->Tempo, it->ScrollDirectionView, it->OriginalNote->Type, cursorTimeOrAnimated);
-						DrawGamePreviewNoteSEText(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y), Camera.LaneToWorldSpace(it->LaneTail.x, it->LaneTail.y), it->Tempo, it->ScrollDirectionView, it->OriginalNote->TempSEType, it->HasHead, it->HasEnd, it->HasBody);
+							DrawGamePreviewNote(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y), it->Tempo, it->ScrollDirectionView, it->OriginalNote->Type, game, cursorTimeOrAnimated);
+						DrawGamePreviewNoteSEText(context.Gfx, Camera, drawList, Camera.LaneToWorldSpace(it->LaneHead.x, it->LaneHead.y), Camera.LaneToWorldSpace(it->LaneTail.x, it->LaneTail.y), it->Tempo, it->ScrollDirectionView, it->OriginalNote->TempSEType, it->HasHead, it->HasEnd, it->HasBody, hit);
 
 						if (timeSinceHit >= Time::Zero())
 						{
@@ -1107,7 +1141,8 @@ namespace PeepoDrumKit
 									const vec2 noteCenter = Camera.LaneToWorldSpace(laneOrigin.x, laneOrigin.y) + hitAnimation.PositionOffset;
 
 									if (hitAnimation.AlphaFadeOut >= 1.0f)
-										DrawGamePreviewNote(context.Gfx, Camera, drawList, noteCenter, it->Tempo, it->ScrollDirectionView, ToBigNoteIf(NoteType::Don, IsBigNote(it->OriginalNote->Type)), cursorTimeOrAnimated, hitAnimation);
+										DrawGamePreviewNote(context.Gfx, Camera, drawList, noteCenter, it->Tempo, it->ScrollDirectionView,
+											RollHitType(it->OriginalNote->Type, game, subBeat / drummrollHitInterval), game, cursorTimeOrAnimated, hitAnimation);
 								}
 							}
 						}
@@ -1123,10 +1158,10 @@ namespace PeepoDrumKit
 					const vec2 noteCenter = Camera.LaneToWorldSpace(laneHeadDisplay.x, laneHeadDisplay.y);
 
 					if (hitAnimation.AlphaFadeOut >= 1.0f)
-						DrawGamePreviewNote(context.Gfx, Camera, drawList, noteCenter, it->Tempo, it->ScrollDirectionView, it->OriginalNote->Type, cursorTimeOrAnimated, hitAnimation, nLanes, iLane);
+						DrawGamePreviewNote(context.Gfx, Camera, drawList, noteCenter, it->Tempo, it->ScrollDirectionView, it->OriginalNote->Type, game, cursorTimeOrAnimated, hitAnimation, nLanes, iLane);
 
 					if (timeSinceHit <= Time::Zero())
-						DrawGamePreviewNoteSEText(context.Gfx, Camera, drawList, noteCenter, {}, it->Tempo, it->ScrollDirectionView, it->OriginalNote->TempSEType, it->HasHead, it->HasEnd, it->HasBody);
+						DrawGamePreviewNoteSEText(context.Gfx, Camera, drawList, noteCenter, {}, it->Tempo, it->ScrollDirectionView, it->OriginalNote->TempSEType, it->HasHead, it->HasEnd, it->HasBody, hit);
 
 					if (const f32 whiteAlpha = (hitAnimation.WhiteFadeIn * hitAnimation.AlphaFadeOut); whiteAlpha > 0.0f)
 					{
@@ -1185,6 +1220,9 @@ namespace PeepoDrumKit
 									}
 									return res;
 								};
+								ImGui::Text("%s: %s", UI_Str("EVENT_PROP_NOTE_TYPE"), NoteTypeLabel(it->OriginalNote->Type).c_str());
+								if (!course->GameTypeChanges.empty())
+									ImGui::Text("%s: %s", UI_Str("EVENT_GAME_TYPE"), TJA::GameTypeName(game));
 								ImGui::TextUnformatted("Position: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{ return "(" + ASCII::ToString(pos.x) + ", " + ASCII::ToString(pos.y) + ") px @ 720p"; }));
 								ImGui::TextUnformatted("Time: " + fmt([&](const NoteAttr& attr, const vec2& pos)

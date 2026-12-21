@@ -94,6 +94,7 @@ namespace PeepoDrumKit
 		HiSpeed,
 		JPOSScroll,
 		Sudden,
+		GameType,
 		Count,
 
 		NoteBranches_First = Notes_Normal,
@@ -115,6 +116,7 @@ namespace PeepoDrumKit
 		"EVENT_HISPEED",
 		"EVENT_JPOS_SCROLL",
 		"EVENT_SUDDEN",
+		"EVENT_GAME_TYPE",
 	};
 
 	constexpr GenericList TimelineRowToGenericList(TimelineRowType row)
@@ -134,6 +136,7 @@ namespace PeepoDrumKit
 		case TimelineRowType::HiSpeed: return GenericList::HiSpeedChanges;
 		case TimelineRowType::JPOSScroll: return GenericList::JPOSScroll;
 		case TimelineRowType::Sudden: return GenericList::Sudden;
+		case TimelineRowType::GameType: return GenericList::GameTypeChanges;
 		default: assert(false); return GenericList::Count;
 		}
 	}
@@ -154,6 +157,7 @@ namespace PeepoDrumKit
 		case GenericList::ScrollType: return TimelineRowType::ScrollType;
 		case GenericList::JPOSScroll: return TimelineRowType::JPOSScroll;
 		case GenericList::Sudden: return TimelineRowType::Sudden;
+		case GenericList::GameTypeChanges: return TimelineRowType::GameType;
 		case GenericList::HiSpeedChanges: return TimelineRowType::HiSpeed;
 		default: assert(false); return TimelineRowType::Count;
 		}

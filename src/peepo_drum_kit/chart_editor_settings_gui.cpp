@@ -1,4 +1,5 @@
 ﻿#include "chart_editor_settings_gui.h"
+#include "chart_editor_widgets.h"
 
 namespace PeepoDrumKit
 {
@@ -771,6 +772,13 @@ namespace PeepoDrumKit
 					constexpr size_t SizeOfUserSettingsInputData = sizeof(UserSettingsData::InputData);
 					//static_assert(PEEPO_RELEASE || SizeOfUserSettingsInputData == 5530, "TODO: Add missing settings entries for newly added UserSettingsData::InputData bindings");
 
+					const std::string placeDon = "Timeline: Place " + NoteTypeLabel(NoteType::Don);
+					const std::string placeKa = "Timeline: Place " + NoteTypeLabel(NoteType::Ka);
+					const std::string placeBalloon = "Timeline: Place " + NoteTypeLabel(NoteType::Balloon);
+					const std::string placeDrumroll = "Timeline: Place " + NoteTypeLabel(NoteType::Drumroll);
+					const std::string placeRollPa = "Timeline: Place " + NoteTypeLabel(NoteType::RollPa);
+					const std::string placeRollClap = "Timeline: Place " + NoteTypeLabel(NoteType::RollClap);
+
 					SettingsGui::InputSettingsEntry settingsEntriesInput[] =
 					{
 						{ &settings.Input.Editor_ToggleFullscreen, "Editor: Toggle Fullscreen", },
@@ -790,10 +798,12 @@ namespace PeepoDrumKit
 						{ &settings.Input.Editor_ChartSave, "Editor: Chart Save", },
 						{ &settings.Input.Editor_ChartSaveAs, "Editor: Chart Save As", },
 						{},
-						{ &settings.Input.Timeline_PlaceNoteDon, "Timeline: Place Note Don", },
-						{ &settings.Input.Timeline_PlaceNoteKa, "Timeline: Place Note Ka", },
-						{ &settings.Input.Timeline_PlaceNoteBalloon, "Timeline: Place Note Balloon", },
-						{ &settings.Input.Timeline_PlaceNoteDrumroll, "Timeline: Place Note Drumroll", },
+						{ &settings.Input.Timeline_PlaceNoteDon, placeDon, },
+						{ &settings.Input.Timeline_PlaceNoteKa, placeKa, },
+						{ &settings.Input.Timeline_PlaceNoteBalloon, placeBalloon, },
+						{ &settings.Input.Timeline_PlaceNoteDrumroll, placeDrumroll, },
+						{ &settings.Input.Timeline_PlaceNoteRollPa, placeRollPa, },
+						{ &settings.Input.Timeline_PlaceNoteRollClap, placeRollClap, },
 						{ &settings.Input.Timeline_Cut, "Timeline: Cut", },
 						{ &settings.Input.Timeline_Copy, "Timeline: Copy", },
 						{ &settings.Input.Timeline_Paste, "Timeline: Paste", },

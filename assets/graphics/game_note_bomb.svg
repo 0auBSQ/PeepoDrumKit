@@ -1,21 +1,22 @@
-<?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg width="100%" height="100%" viewBox="0 0 175 125" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:serif="http://www.serif.com/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linejoin:round;stroke-miterlimit:1.5;">
-    <g transform="matrix(1,0,0,1,35,10)">
-        <g id="don">
-            <circle id="Circle_Outter" cx="52.5" cy="52.5" r="52.5" style="fill:rgb(29,29,29);"/>
-            <g transform="matrix(1,0,0,0.999299,-27,-26.3449)">
-                <path d="M113,36.37C121,26.363 128.571,18.807 137,22.361C145,25.734 143,41.374 162,27.364" style="fill:none;stroke:rgb(193,185,162);stroke-width:7.5px;"/>
-            </g>
-            <g transform="matrix(1.0332,0.792806,-1.31898,1.71893,-8.39315,-80.4354)">
-                <rect x="89" y="4" width="21.5" height="6" style="fill:rgb(29,29,29);"/>
-            </g>
-            <g id="Circle_Middle" transform="matrix(0.5,0.866025,-0.866025,0.5,71.7163,-19.2163)">
-                <circle cx="52.5" cy="52.5" r="48" style="fill:url(#_Radial1);"/>
-            </g>
-        </g>
-    </g>
-    <defs>
-        <radialGradient id="_Radial1" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="matrix(96,0,0,96,4.5,52.5)"><stop offset="0" style="stop-color:rgb(89,90,95);stop-opacity:1"/><stop offset="1" style="stop-color:rgb(31,33,48);stop-opacity:1"/></radialGradient>
-    </defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="168" height="168" viewBox="0 0 48 48">
+  <defs>
+    <linearGradient id="shell" x1="22%" y1="3%" x2="75%" y2="97%">
+      <stop offset="0" stop-color="#777e88"/>
+      <stop offset=".4" stop-color="#383944"/>
+      <stop offset=".82" stop-color="#191923"/>
+      <stop offset="1" stop-color="#65321e"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round">
+    <path d="M31 11Q35 .5 39 8Q43 14 44 5" stroke="#17161b" stroke-width="4"/>
+    <path d="M31 11Q35 .5 39 8Q43 14 44 5" stroke="#ead4ae" stroke-width="2"/>
+    <path d="M32 7L34 8M35 4L36 6M38 6L39 5M40 10L41 8M43 10L42 8M45 8L43 7" stroke="#a48d76" stroke-width=".6"/>
+  </g>
+  <path d="M25 11L28 6Q33 6 36 10L33 15Z" fill="#17161b"/>
+  <path d="M27 9Q31 9 34 13" stroke="#e0dfdc" stroke-width="1.5" fill="none"/>
+  <circle cx="24" cy="24" r="15" fill="#111116"/>
+  <circle cx="24" cy="24" r="13.8" fill="url(#shell)"/>
+  <path d="M18 36.4Q33 40 37.8 23.5A13.8 13.8 0 0 1 18 36.4Z" fill="#ff9038"/>
+  <path d="M44 0L45 3L48 2L46 5L48 7L45 6L43 9L43 6L39 5L42 4L41 1L44 3Z" fill="#ff8b1f"/>
+  <circle cx="44" cy="4.5" r="1.8" fill="#ffef8b"/>
 </svg>

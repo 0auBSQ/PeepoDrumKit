@@ -507,6 +507,8 @@ namespace PeepoDrumKit
 			X(Input.Timeline_PlaceNoteKa, "timeline_place_note_ka");
 			X(Input.Timeline_PlaceNoteBalloon, "timeline_place_note_balloon");
 			X(Input.Timeline_PlaceNoteDrumroll, "timeline_place_note_drumroll");
+			X(Input.Timeline_PlaceNoteRollPa, "timeline_place_note_roll_pa");
+			X(Input.Timeline_PlaceNoteRollClap, "timeline_place_note_roll_clap");
 			X(Input.Timeline_Cut, "timeline_cut");
 			X(Input.Timeline_Copy, "timeline_copy");
 			X(Input.Timeline_Paste, "timeline_paste");

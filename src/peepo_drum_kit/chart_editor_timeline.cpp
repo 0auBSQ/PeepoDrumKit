@@ -476,11 +476,18 @@ namespace PeepoDrumKit
 	static constexpr f32 NoteHitAnimationScaleStart = 1.35f, NoteHitAnimationScaleEnd = 1.0f;
 	static constexpr f32 NoteDeleteAnimationDuration = 0.04f;
 
-	static constexpr void PlaySoundEffectTypeForNoteType(ChartContext& context, NoteType noteType, Time startTime = Time::Zero(), std::optional<Time> externalClock = {}, f32 pan = 0)
+	static void PlaySoundEffectTypeForNoteType(ChartContext& context, NoteType noteType, TJA::GameType game, Time startTime = Time::Zero(), std::optional<Time> externalClock = {}, f32 pan = 0, i32 hitIndex = 0)
 	{
-		if (!IsKaNote(noteType))
+		if (IsLongNote(noteType))
+			noteType = RollHitType(noteType, game, hitIndex);
+		const auto hit = GetBongoHit(noteType, game);
+		if (hit == BongoHit::Clap)
+			return context.SfxVoicePool.PlaySound(SoundEffectType::Clap, startTime, externalClock, pan);
+
+		const bool ka = hit == BongoHit::Yellow || (hit == BongoHit::None && IsKaNote(noteType));
+		if (!ka)
 			context.SfxVoicePool.PlaySound(SoundEffectType::TaikoDon, startTime, externalClock, pan);
-		if (IsKaNote(noteType) || IsKaDonNote(noteType))
+		if (ka || hit == BongoHit::Pink || IsKaDonNote(noteType))
 			context.SfxVoicePool.PlaySound(SoundEffectType::TaikoKa, startTime, externalClock, pan);
 	}
 
@@ -581,16 +588,20 @@ namespace PeepoDrumKit
 		return 1.0f;
 	}
 
-	static void DrawTimelineNote(ChartGraphicsResources& gfx, ImDrawList* drawList, vec2 center, f32 scale, NoteType noteType, f32 alpha = 1.0f)
+	static void DrawTimelineNote(ChartGraphicsResources& gfx, ImDrawList* drawList, vec2 center, f32 scale, NoteType noteType, TJA::GameType game, f32 alpha = 1.0f)
 	{
 		SprID spr = SprID::Count;
-		switch (noteType)
+		if (const auto hit = GetBongoHit(noteType, game); hit != BongoHit::None)
+			spr = BongoNoteSprite(SprGroup::Timeline, hit);
+		else switch (noteType)
 		{
 		case NoteType::Don: { spr = SprID::Timeline_Note_Don; } break;
 		case NoteType::DonBig: { spr = SprID::Timeline_Note_DonBig; } break;
 		case NoteType::Ka: { spr = SprID::Timeline_Note_Ka; } break;
 		case NoteType::KaBig: { spr = SprID::Timeline_Note_KaBig; } break;
+		case NoteType::RollPa:
 		case NoteType::Drumroll: { spr = SprID::Timeline_Note_Drumroll; } break;
+		case NoteType::RollClap:
 		case NoteType::DrumrollBig: { spr = SprID::Timeline_Note_DrumrollBig; } break;
 		case NoteType::Balloon: { spr = SprID::Timeline_Note_Balloon; } break;
 		case NoteType::BalloonSpecial: { spr = SprID::Timeline_Note_BalloonSpecial; } break;
@@ -607,16 +618,20 @@ namespace PeepoDrumKit
 		gfx.DrawSprite(drawList, spr, SprTransform::FromCenter(center, vec2(scale * GuiScaleFactorCurrent)), ImColor(1.0f, 1.0f, 1.0f, alpha));
 	}
 
-	static void DrawTimelineNoteDuration(ChartGraphicsResources& gfx, ImDrawList* drawList, vec2 centerHead, vec2 centerTail, NoteType noteType, f32 alpha = 1.0f)
+	static void DrawTimelineNoteDuration(ChartGraphicsResources& gfx, ImDrawList* drawList, vec2 centerHead, vec2 centerTail, NoteType noteType, TJA::GameType game, f32 alpha = 1.0f)
 	{
 		SprID spr = SprID::Count;
-		switch (noteType)
+		if (const auto hit = GetBongoHit(noteType, game); hit != BongoHit::None)
+			spr = BongoNoteSprite(SprGroup::Timeline, hit, true);
+		else switch (noteType)
 		{
 		case NoteType::Don: { spr = SprID::Timeline_Note_DrumrollLong; } break;
 		case NoteType::DonBig: { spr = SprID::Timeline_Note_DrumrollLongBig; } break;
 		case NoteType::Ka: { spr = SprID::Timeline_Note_DrumrollLong; } break;
 		case NoteType::KaBig: { spr = SprID::Timeline_Note_DrumrollLongBig; } break;
+		case NoteType::RollPa:
 		case NoteType::Drumroll: { spr = SprID::Timeline_Note_DrumrollLong; } break;
+		case NoteType::RollClap:
 		case NoteType::DrumrollBig: { spr = SprID::Timeline_Note_DrumrollLongBig; } break;
 		case NoteType::Balloon: { spr = SprID::Timeline_Note_BalloonLong; } break;
 		case NoteType::BalloonSpecial: { spr = SprID::Timeline_Note_BalloonLongSpecial; } break;
@@ -629,6 +644,7 @@ namespace PeepoDrumKit
 		}
 
 		const SprInfo sprInfo = gfx.GetInfo(spr);
+		if (sprInfo.SourceSize.x <= 0.0f) return;
 
 		const f32 longL = Min(centerHead.x, centerTail.x);
 		const f32 longR = Max(centerHead.x, centerTail.x);
@@ -820,15 +836,16 @@ namespace PeepoDrumKit
 				vec2 localTR = localTL;
 				vec2 localCenterEnd = localCenter;
 
+				const auto game = context.ChartSelectedCourse->GameTypeAt(it.BeatTime);
 				if (it.BeatDuration > Beat::Zero())
 				{
 					localTR = vec2(timeline.Camera.TimeToLocalSpaceX(endTime), rowIt.LocalY);
 					localCenterEnd = localTR + vec2(0.0f, rowIt.LocalHeight * 0.5f);
-					DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), it.Type);
+					DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), it.Type, game);
 				}
 
 				const f32 noteScaleFactor = GetTimelineNoteScaleFactor(param.IsPlayback, param.CursorTime, param.CursorBeatOnPlaybackStart, it, startTime);
-				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, it.Type);
+				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, it.Type, game);
 
 				if (IsBalloonNote(it.Type) || it.BalloonPopCount > 0)
 					DrawTimelineNoteBalloonPopCount(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, it.BalloonPopCount);
@@ -864,7 +881,7 @@ namespace PeepoDrumKit
 					const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 
 					const f32 noteScaleFactor = ConvertRange(0.0f, NoteDeleteAnimationDuration, 1.0f, 0.0f, ClampBot(data.ElapsedTimeSec, 0.0f));
-					DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, data.OriginalNote.Type);
+					DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, data.OriginalNote.Type, context.ChartSelectedCourse->GameTypeAt(data.OriginalNote.BeatTime));
 					// TODO: Also animate duration fading out or "collapsing" some other way (?)
 				}
 			}
@@ -887,8 +904,9 @@ namespace PeepoDrumKit
 				const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 				const vec2 localTR = vec2(timeline.Camera.TimeToLocalSpaceX(context.BeatToTime(maxBeat)), rowIt.LocalY);
 				const vec2 localCenterEnd = localTR + vec2(0.0f, rowIt.LocalHeight * 0.5f);
-				DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), timeline.LongNotePlacement.NoteType, 0.7f);
-				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), 1.0f, timeline.LongNotePlacement.NoteType, 0.7f);
+				const auto game = context.ChartSelectedCourse->GameTypeAt(minBeatAfter);
+				DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), timeline.LongNotePlacement.NoteType, game, 0.7f);
+				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), 1.0f, timeline.LongNotePlacement.NoteType, game, 0.7f);
 
 				if (IsBalloonNote(timeline.LongNotePlacement.NoteType))
 					DrawTimelineNoteBalloonPopCount(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), 1.0f, DefaultBalloonPopCount(maxBeat - minBeatAfter, timeline.CurrentGridBarDivision));
@@ -998,6 +1016,7 @@ namespace PeepoDrumKit
 					}
 					if constexpr (std::is_same_v<T, ScrollChange>) { text = std::string_view(b, sprintf_s(b, "%sx", it.ScrollSpeed.toStringCompat("x\n").c_str())); lineColor = it.ScrollSpeed.IsReal() ? TimelineScrollChangeLineColor : TimelineScrollChangeComplexLineColor; }
 					if constexpr (std::is_same_v<T, BarLineChange>) { text = it.IsVisible ? "On" : "Off"; lineColor = TimelineBarLineChangeLineColor; }
+					if constexpr (std::is_same_v<T, GameTypeChange>) { text = TJA::GameTypeName(it.Type); lineColor = TimelineScrollTypeLineColor; }
 					if constexpr (std::is_same_v<T, ScrollType>) { text = UI_StrRuntime(ToI18nString(it.Method)); lineColor = TimelineScrollTypeLineColor; }
 					if constexpr (std::is_same_v<T, JPOSScrollChange>) { text = std::string_view(b, sprintf_s(b, "%s", it.Move.toStringCompat("\n").c_str())); }
 					if constexpr (std::is_same_v<T, SuddenChange>) {
@@ -1109,7 +1128,9 @@ namespace PeepoDrumKit
 				screenNoteRect.BR.x += (localTailX - localHeadX);
 			}
 
-			drawList->AddRectFilled(screenNoteRect.TL, screenNoteRect.BR, note.IsSelected ? NoteColorWhite : *NoteTypeToColorMap[EnumToIndex(note.Type)]);
+			const auto hit = GetBongoHit(note.Type, course.GameTypeAt(note.BeatTime));
+			const u32 color = hit == BongoHit::None ? *NoteTypeToColorMap[EnumToIndex(note.Type)] : BongoHitColor(hit);
+			drawList->AddRectFilled(screenNoteRect.TL, screenNoteRect.BR, note.IsSelected ? NoteColorWhite : color);
 			// drawList->AddRect(screenNoteRect.TL, screenNoteRect.BR, NoteColorWhite, 0.0f, ImDrawFlags_None, 2.0f);
 		}
 	}
@@ -1142,26 +1163,14 @@ namespace PeepoDrumKit
 					return 1; // too late
 				return 0;
 			};
-			auto PlayNoteSound = [&](Time noteTime, NoteType noteType, f32 pan)
-			{
-				// NOTE: Don't wanna cause any audio cutoffs. If this happens the future threshold is either set too low for the current frame time
-				//		 or playback was started on top of an existing note
-				const Time startTime = Min((nonSmoothCursorThisFrame - noteTime), Time::Zero());
-				const Time externalClock = noteTime;
-
-				PlaySoundEffectTypeForNoteType(context, noteType, startTime, externalClock, pan);
-			};
-			auto checkAndPlayNoteSound = [&](Time noteTime, NoteType noteType, f32 pan)
-			{
-				if (auto res = checkNoteSound(noteTime); res != 0)
-					return res;
-				PlayNoteSound(noteTime, noteType, pan);
-				return 0;
-			};
-
 			auto handleNotePlayback = [&](const ChartCourse* course, BranchType branch, const Note& note, i32 nLanes, i32 iLane)
 			{
-				f32 pan = (nLanes <= 1) ? 0 : 2.0 * iLane / (nLanes - 1) - 1;
+				auto playNoteSound = [&](Time noteTime, i32 hitIndex = 0)
+				{
+					const f32 pan = (nLanes <= 1) ? 0 : 2.0 * iLane / (nLanes - 1) - 1;
+					const Time startTime = Min(nonSmoothCursorThisFrame - noteTime, Time::Zero());
+					PlaySoundEffectTypeForNoteType(context, note.Type, course->GameTypeAt(note.BeatTime), startTime, noteTime, pan, hitIndex);
+				};
 				if (note.BeatDuration > Beat::Zero())
 				{
 					auto checkLongNoteHits = [&](i32 nHits, auto&& getHitTime)
@@ -1176,7 +1185,7 @@ namespace PeepoDrumKit
 						auto [iHitMin, iHitLimit] = std::equal_range(range.begin(), range.end(), 0);
 						// skip unhearable voices due to simultaneous voice limit
 						for (i32 iHit = std::max(iHitMin.Idx, iHitLimit.Idx - i32{ Audio::AudioEngine::MaxSimultaneousVoices }); iHit < iHitLimit.Idx; ++iHit)
-							PlayNoteSound(getHitTime(iHit), note.Type, pan);
+							playNoteSound(getHitTime(iHit), iHit);
 					};
 
 					if (IsBalloonNote(note.Type))
@@ -1196,7 +1205,9 @@ namespace PeepoDrumKit
 				}
 				else
 				{
-					checkAndPlayNoteSound(course->TempoMap.BeatToTime(note.BeatTime) + note.TimeOffset, note.Type, pan);
+					const Time noteTime = course->TempoMap.BeatToTime(note.BeatTime) + note.TimeOffset;
+					if (checkNoteSound(noteTime) == 0)
+						playNoteSound(noteTime);
 				}
 			};
 
@@ -1394,7 +1405,7 @@ namespace PeepoDrumKit
 			if (note.BeatTime == cursorBeat)
 			{
 				note.ClickAnimationTimeRemaining = note.ClickAnimationTimeDuration = NoteHitAnimationDuration;
-				if (!soundHasBeenPlayed) { PlaySoundEffectTypeForNoteType(context, note.Type); soundHasBeenPlayed = true; }
+				if (!soundHasBeenPlayed) { PlaySoundEffectTypeForNoteType(context, note.Type, context.ChartSelectedCourse->GameTypeAt(note.BeatTime)); soundHasBeenPlayed = true; }
 			}
 		}
 	}
@@ -1431,6 +1442,7 @@ namespace PeepoDrumKit
 				case GenericList::BarLineChanges: append("BarLine", data.BarLine.IsVisible ? "1" : "0"); break;
 				case GenericList::GoGoRanges: append("GoGo", data.GoGo.BeatDuration.ToString()); break;
 				case GenericList::Lyrics: append("Lyric", item.Value.NonTrivial.Lyric.Lyric); break;
+				case GenericList::GameTypeChanges: append("GameType", std::to_string(EnumToIndex(data.GameType.Type))); break;
 				case GenericList::ScrollType: append("ScrollType", std::to_string(static_cast<i32>(data.ScrollType.Method))); break;
 				case GenericList::JPOSScroll: append("JPOSScroll", ToString(data.JPOSScroll.Move) + ", " + ToString(data.JPOSScroll.Duration)); break;
 				case GenericList::Sudden:
@@ -1567,6 +1579,12 @@ namespace PeepoDrumKit
 						newItemValue = GoGoRange {};
 						newItemValue.BeatTime = start;
 						newItemValue.BeatDuration = duration;
+					}
+					else if (itemType == "GameType" && parsedParams[1].IsValidI32 && parsedParams[1].I32 >= 0 && parsedParams[1].I32 < EnumCountI32<TJA::GameType>)
+					{
+						auto& newItem = out.emplace_back();
+						newItem.List = GenericList::GameTypeChanges;
+						newItem.Value.POD.GameType = { start, static_cast<TJA::GameType>(parsedParams[1].I32) };
 					}
 					else if (itemType == "ScrollType")
 					{
@@ -1714,7 +1732,7 @@ namespace PeepoDrumKit
 
 					b8 isFirstNote = true;
 					for (const auto& item : clipboardItems)
-						if (isFirstNote && IsNotesList(item.List)) { PlaySoundEffectTypeForNoteType(context, item.Value.POD.Note.Type); isFirstNote = false; }
+						if (isFirstNote && IsNotesList(item.List)) { PlaySoundEffectTypeForNoteType(context, item.Value.POD.Note.Type, course.GameTypeAt(item.Value.POD.Note.BeatTime)); isFirstNote = false; }
 
 					context.Undo.Execute<Commands::ClipboardEdit>(&course, action, std::move(clipboardItems), std::move(indices));
 				}
@@ -2186,7 +2204,7 @@ namespace PeepoDrumKit
 				return false;
 			}
 			QuantizeConflictTimeRemaining = 0.0f;
-			for (const auto& it : added) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type); break; }
+			for (const auto& it : added) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type, course.GameTypeAt(it.Value.POD.Note.BeatTime)); break; }
 			return true;
 		};
 		switch (action)
@@ -2216,7 +2234,7 @@ namespace PeepoDrumKit
 					}
 				}
 
-				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue);
+				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, course.GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
 				context.Undo.Execute<Commands::ChangeMultipleNoteTypes_FlipTypes>(&course, &notes, std::move(noteTypesToChange));
 				context.Undo.DisallowMergeForLastCommand();
 			}
@@ -2227,7 +2245,7 @@ namespace PeepoDrumKit
 			{
 				size_t selectedNoteCount = 0;
 				SortedNotesList& notes = context.ChartSelectedCourse->GetNotes(branch);
-				for (const Note& note : notes) { if (note.IsSelected) selectedNoteCount++; }
+				for (const Note& note : notes) { if (note.IsSelected && course.GameTypeAt(note.BeatTime) == TJA::GameType::Taiko) selectedNoteCount++; }
 				if (selectedNoteCount <= 0)
 					continue;
 
@@ -2236,7 +2254,7 @@ namespace PeepoDrumKit
 
 				for (Note& note : notes)
 				{
-					if (note.IsSelected)
+					if (note.IsSelected && course.GameTypeAt(note.BeatTime) == TJA::GameType::Taiko)
 					{
 						auto& data = noteTypesToChange.emplace_back();
 						data.Index = ArrayItToIndex(&note, &notes[0]);
@@ -2245,7 +2263,7 @@ namespace PeepoDrumKit
 					}
 				}
 
-				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue);
+				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, course.GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
 				context.Undo.Execute<Commands::ChangeMultipleNoteTypes_ToggleSizes>(&course, &notes, std::move(noteTypesToChange));
 				context.Undo.DisallowMergeForLastCommand();
 			}
@@ -3296,7 +3314,7 @@ namespace PeepoDrumKit
 						if (!newNotesToAdd.empty())
 						{
 							SetNotesWaveAnimationTimes(newNotesToAdd, (context.RangeSelection.Start < context.RangeSelection.End) ? +1 : -1);
-							PlaySoundEffectTypeForNoteType(context, newNotesToAdd.front().Type);
+							PlaySoundEffectTypeForNoteType(context, newNotesToAdd.front().Type, course.GameTypeAt(newNotesToAdd.front().BeatTime));
 							context.Undo.Execute<Commands::AddMultipleNotes>(&course, &notes, std::move(newNotesToAdd));
 						}
 					}
@@ -3308,12 +3326,17 @@ namespace PeepoDrumKit
 						Note* existingNoteAtCursor = notes.TryFindOverlappingBeat(cursorBeat, cursorBeat);
 						if (existingNoteAtCursor != nullptr)
 						{
+							const auto existingType = existingNoteAtCursor->Type;
+							const auto game = course.GameTypeAt(existingNoteAtCursor->BeatTime);
 							if (existingNoteAtCursor->BeatTime == cursorBeat)
 							{
 								existingNoteAtCursor->ClickAnimationTimeRemaining = existingNoteAtCursor->ClickAnimationTimeDuration = NoteHitAnimationDuration;
 								if (!isPlayback)
 								{
-									if (ToSmallNote(existingNoteAtCursor->Type) == ToSmallNote(noteTypeToInsert) || (existingNoteAtCursor->BeatDuration > Beat::Zero()))
+									const bool sameHit = game == TJA::GameType::Konga
+										? existingNoteAtCursor->Type == noteTypeToInsert
+										: ToSmallNote(existingNoteAtCursor->Type) == ToSmallNote(noteTypeToInsert);
+									if (sameHit || existingNoteAtCursor->BeatDuration > Beat::Zero())
 									{
 										TempDeletedNoteAnimationsBuffer.push_back(DeletedNoteAnimation { *existingNoteAtCursor, context.ChartSelectedBranch, 0.0f });
 										context.Undo.Execute<Commands::RemoveSingleNote>(&course, &notes, *existingNoteAtCursor);
@@ -3325,7 +3348,7 @@ namespace PeepoDrumKit
 									}
 								}
 							}
-							PlaySoundEffectTypeForNoteType(context, existingNoteAtCursor->Type);
+							PlaySoundEffectTypeForNoteType(context, isPlayback ? existingType : noteTypeToInsert, game);
 						}
 						else if (cursorBeat >= Beat::Zero())
 						{
@@ -3334,7 +3357,7 @@ namespace PeepoDrumKit
 							newNote.Type = noteTypeToInsert;
 							newNote.ClickAnimationTimeRemaining = newNote.ClickAnimationTimeDuration = NoteHitAnimationDuration;
 							context.Undo.Execute<Commands::AddSingleNote>(&course, &notes, newNote);
-							PlaySoundEffectTypeForNoteType(context, noteTypeToInsert);
+							PlaySoundEffectTypeForNoteType(context, noteTypeToInsert, course.GameTypeAt(cursorBeat));
 						}
 					}
 					return true;
@@ -3345,7 +3368,9 @@ namespace PeepoDrumKit
 			PlaceBalloonBindingDownLastFrame = PlaceBalloonBindingDownThisFrame;
 			PlaceBalloonBindingDownThisFrame = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteBalloon, InputModifierBehavior::Relaxed);
 			PlaceDrumrollBindingDownLastFrame = PlaceDrumrollBindingDownThisFrame;
-			PlaceDrumrollBindingDownThisFrame = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed);
+			const bool rollPa = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollPa);
+			const bool rollClap = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollClap);
+			PlaceDrumrollBindingDownThisFrame = hasTimelineOrGamePreviewFocus && (rollPa || rollClap || Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed));
 			if (hasTimelineOrGamePreviewFocus)
 			{
 				if (updateNotePlacementBinding(*Settings.Input.Timeline_PlaceNoteDon, ToBigNoteIf(NoteType::Don, Gui::GetIO().KeyAlt)))
@@ -3356,12 +3381,13 @@ namespace PeepoDrumKit
 				if (PlaceBalloonBindingDownThisFrame || PlaceDrumrollBindingDownThisFrame)
 				{
 					const Beat cursorBeat = context.GetIsPlayback() ? RoundBeatToCurrentGrid(context.GetCursorBeat()) : FloorBeatToCurrentGrid(context.GetCursorBeat());
-					LongNotePlacement.NoteType = ToBigNoteIf(PlaceBalloonBindingDownThisFrame ? NoteType::Balloon : NoteType::Drumroll, Gui::GetIO().KeyAlt);
+					LongNotePlacement.NoteType = rollPa ? NoteType::RollPa : rollClap ? NoteType::RollClap
+						: ToBigNoteIf(PlaceBalloonBindingDownThisFrame ? NoteType::Balloon : NoteType::Drumroll, Gui::GetIO().KeyAlt);
 					if (!LongNotePlacement.IsActive)
 					{
 						LongNotePlacement.IsActive = true;
 						LongNotePlacement.CursorBeatHead = cursorBeat;
-						PlaySoundEffectTypeForNoteType(context, LongNotePlacement.NoteType);
+						PlaySoundEffectTypeForNoteType(context, LongNotePlacement.NoteType, context.ChartSelectedCourse->GameTypeAt(cursorBeat));
 					}
 					LongNotePlacement.CursorBeatTail = cursorBeat;
 				}
@@ -3393,7 +3419,7 @@ namespace PeepoDrumKit
 				newLongNote.ClickAnimationTimeRemaining = newLongNote.ClickAnimationTimeDuration = NoteHitAnimationDuration;
 				context.Undo.Execute<Commands::AddSingleLongNote>(&course, &notes, newLongNote, std::move(notesToRemove));
 
-				PlaySoundEffectTypeForNoteType(context, longNoteType);
+				PlaySoundEffectTypeForNoteType(context, longNoteType, course.GameTypeAt(minBeatAfter));
 			};
 
 			const b8 activeFocusedAndHasLength = hasTimelineOrGamePreviewFocus && LongNotePlacement.IsActive && (LongNotePlacement.CursorBeatHead != LongNotePlacement.CursorBeatTail);
@@ -3884,6 +3910,7 @@ namespace PeepoDrumKit
 					case TimelineRowType::BarLineVisibility: DrawTimelineContentItemRowT<BarLineChange, TimelineRowType::BarLineVisibility>(rowParam, rowIt, context.ChartSelectedCourse->BarLineChanges); break;
 					case TimelineRowType::GoGoTime: DrawTimelineContentItemRowT<GoGoRange, TimelineRowType::GoGoTime>(rowParam, rowIt, context.ChartSelectedCourse->GoGoRanges); break;
 					case TimelineRowType::Lyrics: DrawTimelineContentItemRowT<LyricChange, TimelineRowType::Lyrics>(rowParam, rowIt, context.ChartSelectedCourse->Lyrics); break;
+					case TimelineRowType::GameType: DrawTimelineContentItemRowT<GameTypeChange, TimelineRowType::GameType>(rowParam, rowIt, context.ChartSelectedCourse->GameTypeChanges); break;
 					case TimelineRowType::ScrollType: DrawTimelineContentItemRowT<ScrollType, TimelineRowType::ScrollType>(rowParam, rowIt, context.ChartSelectedCourse->ScrollTypes); break;
 					case TimelineRowType::HiSpeed: DrawTimelineContentItemRowT<HiSpeedChange, TimelineRowType::HiSpeed>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.HiSpeed); break;
 					case TimelineRowType::JPOSScroll: DrawTimelineContentItemRowT<JPOSScrollChange, TimelineRowType::JPOSScroll>(rowParam, rowIt, context.ChartSelectedCourse->JPOSScrollChanges); break;
