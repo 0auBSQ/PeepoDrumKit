@@ -1533,144 +1533,143 @@ namespace PeepoDrumKit
 				const std::string_view itemType = ASCII::Trim(line.substr(0, openIndex));
 				const std::string_view itemParam = ASCII::Trim(line.substr(openIndex + sizeof('{'), (closeIndex - openIndex) - sizeof('}')));
 
-				if (itemType == "Lyric")
+				Beat start{}, duration{};
+				struct { i32 I32; f32 F32; f64 F64; Complex CPX; std::string_view Str; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
+				ASCII::ForEachInCommaSeparatedList(itemParam, [&, paramIndex = 0](std::string_view vFull) mutable
+				{
+					if (paramIndex < ArrayCount(parsedParams))
+					{
+						parsedParams[paramIndex].Str = vFull;
+						if (auto v = ASCII::Trim(vFull); !v.empty())
+						{
+							if (paramIndex == 0 || (paramIndex == 1 && (itemType == "Note" || itemType == "GoGo")))
+							{
+								valid &= Beat::TryParse(v, paramIndex == 0 ? start : duration, legacyTicks);
+								++paramIndex;
+								return;
+							}
+							if (paramIndex == 1 && itemType == "Lyric") // argument can contain commas
+							{
+								parsedParams[paramIndex].Str = { vFull.data(), static_cast<size_t>(&*itemParam.end() - vFull.data())};
+								paramIndex = ArrayCount(parsedParams);
+								return;
+							}
+							parsedParams[paramIndex].IsValidI32 = ASCII::TryParse(v, parsedParams[paramIndex].I32);
+							ASCII::TryParse(v, parsedParams[paramIndex].F64);
+							parsedParams[paramIndex].IsValidF32 = ASCII::TryParse(v, parsedParams[paramIndex].F32);
+							parsedParams[paramIndex].IsValidCPX = ASCII::TryParse(v, parsedParams[paramIndex].CPX);
+						}
+					}
+					paramIndex++;
+				});
+
+				if (itemType == "Tempo")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::TempoChanges;
+					auto& newItemValue = newItem.Value.POD.Tempo;
+					newItemValue = TempoChange{};
+					newItemValue.Beat = start;
+					newItemValue.Tempo.BPM = parsedParams[1].F32;
+				}
+				else if (itemType == "TimeSignature")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::SignatureChanges;
+					auto& newItemValue = newItem.Value.NonTrivial.Signature;
+					newItemValue = TimeSignatureChange{};
+					newItemValue.Beat = start;
+					newItemValue.Signature.Numerator = parsedParams[1].I32;
+					newItemValue.Signature.Denominator = parsedParams[2].I32;
+					valid &= IsTimeSignatureSupported(newItemValue.Signature);
+				}
+				else if (itemType == "Note")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::Notes_Normal;
+					auto& newItemValue = newItem.Value.POD.Note;
+					newItemValue = Note{};
+					newItemValue.BeatTime = start;
+					newItemValue.BeatDuration = duration;
+					newItemValue.Type = static_cast<NoteType>(parsedParams[2].I32);
+					newItemValue.BalloonPopCount = parsedParams[3].I32;
+					newItemValue.TimeOffset = Time::FromMS(parsedParams[4].F64);
+				}
+				else if (itemType == "ScrollSpeed")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollChanges;
+					auto& newItemValue = newItem.Value.POD.Scroll;
+					newItemValue = ScrollChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.ScrollSpeed = parsedParams[1].CPX;
+				}
+				else if (itemType == "BarLine")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::BarLineChanges;
+					auto& newItemValue = newItem.Value.POD.BarLine;
+					newItemValue = BarLineChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.IsVisible = (parsedParams[1].I32 != 0);
+				}
+				else if (itemType == "GoGo")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::GoGoRanges;
+					auto& newItemValue = newItem.Value.POD.GoGo;
+					newItemValue = GoGoRange{};
+					newItemValue.BeatTime = start;
+					newItemValue.BeatDuration = duration;
+				}
+				else if (itemType == "Lyric")
 				{
 					auto& newItem = out.emplace_back(); newItem.List = GenericList::Lyrics;
 					auto& newItemValue = newItem.Value.NonTrivial.Lyric;
-
-					const size_t commaIndex = itemParam.find_first_of(',');
-					if (commaIndex != std::string_view::npos)
-					{
-						const std::string_view beatSubStr = ASCII::Trim(itemParam.substr(0, commaIndex));
-						const std::string_view lyricSubStr = ASCII::Trim(itemParam.substr(commaIndex + sizeof(',')));
-
-						valid &= Beat::TryParse(beatSubStr, newItemValue.BeatTime, legacyTicks);
-						newItemValue.Lyric = lyricSubStr;
-					}
+					newItemValue = LyricChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.Lyric = parsedParams[1].Str;
 				}
-				else
+				else if (itemType == "GameType")
 				{
-					Beat start{}, duration{};
-					struct { i32 I32; f32 F32; f64 F64; Complex CPX; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
-					ASCII::ForEachInCommaSeparatedList(itemParam, [&, paramIndex = 0](std::string_view v) mutable
-					{
-						if (paramIndex < ArrayCount(parsedParams))
-						{
-							if (v = ASCII::Trim(v); !v.empty())
-							{
-								if (paramIndex == 0 || (paramIndex == 1 && (itemType == "Note" || itemType == "GoGo")))
-								{
-									valid &= Beat::TryParse(v, paramIndex == 0 ? start : duration, legacyTicks);
-									++paramIndex;
-									return;
-								}
-								parsedParams[paramIndex].IsValidI32 = ASCII::TryParse(v, parsedParams[paramIndex].I32);
-								ASCII::TryParse(v, parsedParams[paramIndex].F64);
-								parsedParams[paramIndex].IsValidF32 = ASCII::TryParse(v, parsedParams[paramIndex].F32);
-								parsedParams[paramIndex].IsValidCPX = ASCII::TryParse(v, parsedParams[paramIndex].CPX);
-							}
-						}
-						paramIndex++;
-					});
-
-					if (itemType == "Tempo")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::TempoChanges;
-						auto& newItemValue = newItem.Value.POD.Tempo;
-						newItemValue = TempoChange {};
-						newItemValue.Beat = start;
-						newItemValue.Tempo.BPM = parsedParams[1].F32;
-					}
-					else if (itemType == "TimeSignature")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::SignatureChanges;
-						auto& newItemValue = newItem.Value.POD.Signature;
-						newItemValue = TimeSignatureChange {};
-						newItemValue.Beat = start;
-						newItemValue.Signature.Numerator = parsedParams[1].I32;
-						newItemValue.Signature.Denominator = parsedParams[2].I32;
-						valid &= IsTimeSignatureSupported(newItemValue.Signature);
-					}
-					else if (itemType == "Note")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::Notes_Normal;
-						auto& newItemValue = newItem.Value.POD.Note;
-						newItemValue = Note {};
-						newItemValue.BeatTime = start;
-						newItemValue.BeatDuration = duration;
-						newItemValue.Type = static_cast<NoteType>(parsedParams[2].I32);
-						newItemValue.BalloonPopCount = parsedParams[3].I32;
-						newItemValue.TimeOffset = Time::FromMS(parsedParams[4].F64);
-					}
-					else if (itemType == "ScrollSpeed")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollChanges;
-						auto& newItemValue = newItem.Value.POD.Scroll;
-						newItemValue = ScrollChange {};
-						newItemValue.BeatTime = start;
-						newItemValue.ScrollSpeed = parsedParams[1].CPX;
-					}
-					else if (itemType == "BarLine")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::BarLineChanges;
-						auto& newItemValue = newItem.Value.POD.BarLine;
-						newItemValue = BarLineChange {};
-						newItemValue.BeatTime = start;
-						newItemValue.IsVisible = (parsedParams[1].I32 != 0);
-					}
-					else if (itemType == "GoGo")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::GoGoRanges;
-						auto& newItemValue = newItem.Value.POD.GoGo;
-						newItemValue = GoGoRange {};
-						newItemValue.BeatTime = start;
-						newItemValue.BeatDuration = duration;
-					}
-					else if (itemType == "GameType" && parsedParams[1].IsValidI32 && parsedParams[1].I32 >= 0 && parsedParams[1].I32 < EnumCountI32<TJA::GameType>)
-					{
+					if (parsedParams[1].IsValidI32 && parsedParams[1].I32 >= 0 && parsedParams[1].I32 < EnumCountI32<TJA::GameType>) {
 						auto& newItem = out.emplace_back();
 						newItem.List = GenericList::GameTypeChanges;
 						newItem.Value.POD.GameType = { start, static_cast<TJA::GameType>(parsedParams[1].I32) };
 					}
-					else if (itemType == "ScrollType")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollType;
-						auto& newItemValue = newItem.Value.POD.ScrollType;
-						newItemValue = ScrollType{};
-						newItemValue.BeatTime = start;
-						newItemValue.Method = static_cast<ScrollMethod>(parsedParams[1].I32);
-					}
-					else if (itemType == "JPOSScroll")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::JPOSScroll;
-						auto& newItemValue = newItem.Value.POD.JPOSScroll;
-						newItemValue = JPOSScrollChange{};
-						newItemValue.BeatTime = start;
-						newItemValue.Move = parsedParams[1].CPX;
-						newItemValue.Duration = parsedParams[2].F32;
-					}
-					else if (itemType == "Sudden")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::Sudden;
-						auto& newItemValue = newItem.Value.POD.Sudden;
-						newItemValue = SuddenChange{};
-						newItemValue.BeatTime = start;
-						newItemValue.AppearanceOffset = Time::FromSec(parsedParams[1].F64);
-						newItemValue.MovementOffset = Time::FromSec(parsedParams[2].F64);
-						newItemValue.HideRoll = parsedParams[3].I32;
-					}
-					else if (itemType == "HiSpeed")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::HiSpeedChanges;
-						auto& newItemValue = newItem.Value.POD.HiSpeed;
-						newItemValue = HiSpeedChange{};
-						newItemValue.Beat = start;
-						newItemValue.HiSpeed = parsedParams[1].CPX;
-					}
-#if PEEPO_DEBUG
-					else { assert(false); }
-#endif
 				}
+				else if (itemType == "ScrollType")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollType;
+					auto& newItemValue = newItem.Value.POD.ScrollType;
+					newItemValue = ScrollType{};
+					newItemValue.BeatTime = start;
+					newItemValue.Method = static_cast<ScrollMethod>(parsedParams[1].I32);
+				}
+				else if (itemType == "JPOSScroll")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::JPOSScroll;
+					auto& newItemValue = newItem.Value.POD.JPOSScroll;
+					newItemValue = JPOSScrollChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.Move = parsedParams[1].CPX;
+					newItemValue.Duration = parsedParams[2].F32;
+				}
+				else if (itemType == "Sudden")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::Sudden;
+					auto& newItemValue = newItem.Value.POD.Sudden;
+					newItemValue = SuddenChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.AppearanceOffset = Time::FromSec(parsedParams[1].F64);
+					newItemValue.MovementOffset = Time::FromSec(parsedParams[2].F64);
+					newItemValue.HideRoll = parsedParams[3].I32;
+				}
+				else if (itemType == "HiSpeed")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::HiSpeedChanges;
+					auto& newItemValue = newItem.Value.POD.HiSpeed;
+					newItemValue = HiSpeedChange{};
+					newItemValue.Beat = start;
+					newItemValue.HiSpeed = parsedParams[1].CPX;
+				}
+#if PEEPO_DEBUG
+				else { assert(false); }
+#endif
 			});
 			if (!valid) out.clear();
 			return out;
