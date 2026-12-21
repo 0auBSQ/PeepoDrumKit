@@ -1476,7 +1476,12 @@ namespace TJA
 				case ParsedChartCommandType::MeasureEnd: { appendLine(out, ","); } break;
 				case ParsedChartCommandType::ChangeTimeSignature:
 				{
-					appendCommandLine(out, Key::Chart_MEASURE, command.Param.RawLine.empty() ? command.Param.ChangeTimeSignature.Value.ToString() : command.Param.RawLine);
+					const auto& value = command.Param.ChangeTimeSignature.Value;
+					TimeSignature vOrig = {};
+					b8 canKeepOrig = (!command.Param.RawLine.empty()
+						&& std::get<0>(ParserHelpers::tryParseTimeSignature(command.Param.RawLine, &vOrig))
+						&& vOrig.GetSimplified() == value.GetSimplified());
+					appendCommandLine(out, Key::Chart_MEASURE, canKeepOrig ? command.Param.RawLine : command.Param.ChangeTimeSignature.Value.ToString());
 				} break;
 				case ParsedChartCommandType::ChangeTempo:
 				{
