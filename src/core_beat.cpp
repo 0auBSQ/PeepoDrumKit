@@ -236,7 +236,8 @@ bool Beat::TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat)
 		return true;
 	};
 	LargeBeat value{ text.front() == '-' };
-	if (slash <= size_t(value.Negative) || !parse(text.substr(value.Negative, slash - value.Negative), value.N) ||
+	b8 hasSign = (text.front() == '+' || text.front() == '-');
+	if (slash <= size_t(hasSign) || !parse(text.substr(hasSign, slash - hasSign), value.N) ||
 		!parse(text.substr(slash + 1), value.D) || value.D.Empty()) return false;
 	out = value.Store();
 	return true;

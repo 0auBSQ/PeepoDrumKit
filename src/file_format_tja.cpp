@@ -300,7 +300,7 @@ namespace TJA
 		return outTokens;
 	}
 
-	ParsedTJA ParseTokens(const std::vector<Token>& tokens, ErrorList& outErrors)
+	namespace ParserHelpers
 	{
 		static constexpr auto tryParseDefaultForEmpty = [](std::string_view in, auto* out, auto dflt) -> b8 { if (in.empty()) { *out = dflt; return true; } else { return ASCII::TryParse(in, *out); } };
 		static constexpr auto tryParseCommaSeparatedValues = [](std::string_view in, auto* out) -> b8
@@ -351,44 +351,78 @@ namespace TJA
 			if (f32 v; ASCII::TryParse(in, v)) { *out = FromPercent(v); return true; }
 			return false;
 		};
-		static const auto tryParseTimeSignature = [](std::string_view in, TimeSignature* out) -> b8
+		static const auto tryParseTimeSignature = [](std::string_view in, TimeSignature* out) -> std::tuple<b8, b8> // { success, simplified }
 		{
 			const size_t splitIndex = in.find_first_of("/");
 			if (splitIndex == std::string_view::npos)
-				return false;
+				return { false, false };
 
 			const std::string_view inNum = ASCII::Trim(in.substr(0, splitIndex));
 			const std::string_view inDen = ASCII::Trim(in.substr(splitIndex + 1));
-			// Some charts use decimal components, even with many leading zeroes.
-			// Cancel their decimal places as integers, without passing through float.
-			if (in.find('.') != in.npos)
-			{
-				auto decimal = [](std::string_view text, Beat& value)
-				{
-					if (text.empty() || text.size() > 128) return false;
-					std::string digits, scale = "1";
-					bool point = false;
-					for (char c : text)
-					{
-						if (c == '.' && !point) { point = true; continue; }
-						if (c == '-' && digits.empty() && !point) { digits += c; continue; }
-						if (c < '0' || c > '9') return false;
-						digits += c;
-						if (point) scale += '0';
-					}
-					return Beat::TryParse(digits + "/" + scale, value) && value != Beat::Zero();
-				};
-				Beat num{}, den{};
-				if (!decimal(inNum, num) || !decimal(inDen, den)) return false;
-				*out = SignatureFromDuration(num.Ratio(den) * 4);
-				return IsTimeSignatureSupported(*out);
-			}
+
 			if (i32 outNum, outDen; ASCII::TryParse(inNum, outNum) && ASCII::TryParse(inDen, outDen) && outNum != 0 && outNum != I32Min && outDen != 0 && outDen != I32Min) {
 				*out = TimeSignature(outNum, outDen);
-				return true;
-			} else {
-				return false;
+				return { true, false };
 			}
+
+			// Some charts use decimal components, even with many leading zeroes.
+			// Cancel their decimal places as integers, without passing through float.
+			auto decimal = [](std::string_view text, Beat& value)
+			{
+				if (text.empty() || text.size() > 128) return false;
+				std::string digits, expAbsDigits, scale = "1";
+				bool point = false;
+				b8 exp = false;
+				char expSign = '\0';
+				for (char c : text)
+				{
+					if (c == '.') {
+						if (!point && !exp) { point = true; continue; }
+						return false;
+					}
+					if (c == '+' || c == '-') {
+						if (digits.empty() && !point) { digits += c; continue; }
+						if (exp && !expSign) { expSign = c; continue; }
+						return false;
+					}
+					if (ASCII::ToLowerCase(c) == 'e') {
+						if (!exp) { exp = true; continue; }
+						return false;
+					}
+					if (c >= '0' && c <= '9') {
+						(exp ? expAbsDigits : digits) += c;
+						if (point && !exp)
+							scale += '0';
+						continue;
+					}
+					return false;
+				}
+				if (!digits.empty() && (digits.back() == '+' || digits.back() == '-'))
+					return false;
+				if (exp) {
+					if (i32 expAbs; !expAbsDigits.empty() && ASCII::TryParse(expAbsDigits, expAbs) && expAbs < 128) {
+						// expand digits
+						auto [toDeleteDigits, toAddDigits] = (expSign == '-') ? std::tie(digits, scale) : std::tie(scale, digits);
+						size_t max_deletable = std::min(static_cast<size_t>(expAbs), toDeleteDigits.size());
+						size_t search_head = toDeleteDigits.size() - max_deletable;
+						std::string_view toSearch = { toDeleteDigits.data() + search_head, max_deletable };
+						if (size_t lastNon0 = toSearch.find_last_not_of('0'); lastNon0 < toSearch.size()) {
+							expAbs -= (toSearch.size() - (lastNon0 + 1));
+							toDeleteDigits.erase(search_head + lastNon0 + 1);
+						}
+						toAddDigits.append(expAbs, '0');
+					} else {
+						return false;
+					}
+				}
+				return Beat::TryParse(digits + "/" + scale, value) && value != Beat::Zero();
+			};
+			Beat num{}, den{};
+			if (decimal(inNum, num) && decimal(inDen, den)) {
+				*out = SignatureFromDuration(num.Ratio(den) * 4);
+				return { IsTimeSignatureSupported(*out), true };
+			}
+			return { false, false };
 		};
 		static constexpr auto tryParseNoteTypeChar = [](char in, NoteType* out) -> b8
 		{
@@ -489,6 +523,11 @@ namespace TJA
 			if (*outString == "GAUGE") { *out = 0; return true; }
 			return false;
 		};
+	}
+
+	ParsedTJA ParseTokens(const std::vector<Token>& tokens, ErrorList& outErrors)
+	{
+		using namespace ParserHelpers;
 
 		ParsedTJA outTJA = {};
 
@@ -805,12 +844,15 @@ namespace TJA
 					{
 						// After the last symbol, a change before the comma is at the next bar.
 						if (currentMeasureNoteCount > 0) pendingMeterLine = lineIndex;
-						if (TimeSignature sig; !tryParseTimeSignature(in, &sig)) {
+						TimeSignature sig;
+						auto [success, simplified] = tryParseTimeSignature(in, &sig);
+						if (!success) {
 							outErrors.Push(lineIndex, "Invalid time signature '%.*s'", FmtStrViewArgs(in));
 						} else {
 							auto& change = pushChartCommand(ParsedChartCommandType::ChangeTimeSignature);
 							change.Param.ChangeTimeSignature.Value = sig;
-							if (in.find('.') != in.npos) change.Param.RawLine = in;
+							if (simplified)
+								change.Param.RawLine = in;
 						}
 					} break;
 					case Key::Chart_BPMCHANGE:
