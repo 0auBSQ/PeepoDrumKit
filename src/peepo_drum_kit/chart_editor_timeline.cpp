@@ -347,9 +347,16 @@ namespace PeepoDrumKit
 		f32 ScrollingHeight = GetTotalRowHeight<TimelineRowType(PinnedRowCount)>();
 		f32 PinnedHeight = TotalRowHeight - ScrollingHeight;
 
-		f32 MaxScroll(f32 contentHeight) const
+		// maximum scroll amount
+		constexpr f32 MaxScrollOffScreen(f32 contentHeight) const
 		{
-			return contentHeight > PinnedHeight ? Max(0.0f, ScrollingHeight - (contentHeight - PinnedHeight)) : 0.0f;
+			return Max(0.0f, ScrollingHeight - Max(0.0f, contentHeight - PinnedHeight));
+		}
+
+		// interactable maximum scroll amount, disable scroll if scroll area is off-screen
+		constexpr f32 MaxScroll(f32 contentHeight) const
+		{
+			return contentHeight > PinnedHeight ? MaxScrollOffScreen(contentHeight) : 0.0f;
 		}
 
 		// A selection can start in either section and cross the divider while scrolling.
@@ -796,7 +803,7 @@ namespace PeepoDrumKit
 		// parallax effect
 		const Rect contentRect = timeline.Regions.Content;
 		const f32 drawHeight = contentRect.GetHeight();
-		const f32 scrollYRange = TimelineRowLayout(timeline.Camera).MaxScroll(drawHeight);
+		const f32 scrollYRange = TimelineRowLayout(timeline.Camera).MaxScrollOffScreen(drawHeight);
 		const f32 shiftAmount = std::min(drawHeight / 4, scrollYRange / 4);
 		f32 drawOffsetY = (drawHeight - drawHeight) / 2;
 		if (scrollYRange > 0)
@@ -1383,9 +1390,10 @@ namespace PeepoDrumKit
 		const TimelineRowLayout layout(Camera);
 		const f32 contentHeight = Max(0.0f, Regions.Window.GetHeight() - sidebarHeight - scrollbarXHeight);
 		const f32 maxScroll = layout.MaxScroll(contentHeight);
+		const f32 maxScrollOffScreen = layout.MaxScrollOffScreen(contentHeight);
 		const f32 scrollbarYWidth = maxScroll > 0.0f ? Gui::GetStyle().ScrollbarSize : 0.0f;
 		Camera.PositionTarget.y = Clamp(Camera.PositionTarget.y, 0.0f, maxScroll);
-		Camera.PositionCurrent.y = Clamp(Camera.PositionCurrent.y, 0.0f, maxScroll);
+		Camera.PositionCurrent.y = Clamp(Camera.PositionCurrent.y, 0.0f, maxScrollOffScreen);
 		Camera.PositionCurrentScrollBar.y = Clamp(Camera.PositionCurrentScrollBar.y, 0.0f, maxScroll);
 
 		Regions.SidebarHeader.Rect() = Rect::FromTLSize(Regions.Window.TL, vec2(sidebarWidth, sidebarHeight));
