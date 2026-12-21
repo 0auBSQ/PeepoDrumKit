@@ -435,8 +435,8 @@ namespace PeepoDrumKit
 		if (!it.IsBar || abs(it.Signature.GetBeatsPerBar()) <= 1)
 			return {};
 		const Beat end = it.Beat + abs(it.Signature.GetDurationPerBar());
-		const auto& timing = map.AccelerationStructure;
-		if (&timing.AtBeat(it.Beat) != &timing.AtBeat(end))
+		const auto& timing = map.Accessor;
+		if (&timing.SegmentAt(it.Beat) != &timing.SegmentAt(end))
 			return {};
 		return map.BeatToTime(end);
 	}
@@ -2000,7 +2000,7 @@ namespace PeepoDrumKit
 		if (TimeSignature v; !r.keepEventValue && TryGet<GenericMember::TimeSignature_V>(item, v)) {
 			if (std::abs(r.ratioBeat[0]) != std::abs(r.ratioBeat[1])) {
 				const auto denomOrig = v.Denominator;
-				v = SignatureFromDuration(v.GetDurationPerBar() * std::abs(r.ratioBeat[0]) / std::abs(r.ratioBeat[1]));
+				v = TimeSignature::FromDuration(v.GetDurationPerBar() * std::abs(r.ratioBeat[0]) / std::abs(r.ratioBeat[1]));
 				v.Simplify(denomOrig); // use original denominator if possible
 				changed = true;
 			}
@@ -2040,14 +2040,14 @@ namespace PeepoDrumKit
 						SetBeat(beatEffectPre, get<0>(res.back()));
 					}
 					// -> /|| - - - - /|| - - -//| - / - - | - - /(||), (||): mid-measure time sig change (unspecified behavior on defined measure)
-					TimeSignature vPre = SignatureFromDuration(beatSplit - beatEffectPre, Sign(v));
+					TimeSignature vPre = TimeSignature::FromDuration(beatSplit - beatEffectPre, Sign(v));
 					vPre.Simplify(v.Denominator);
 					TrySet<GenericMember::TimeSignature_V>(get<0>(res.back()), vPre);
 					// -> /|| - - - - /|| - - -//|| - / - - - | - /(||)
 					res.emplace_back(item, Beat::Zero(), true);
 					SetBeat(beatSplit, get<0>(res.back()));
 					// -> /|| - - - - /|| - - -//|| - /| - | - | - | - /||
-					TimeSignature vPost = SignatureFromDuration(beatEffectPre + beatPerBar - beatSplit, Sign(v));
+					TimeSignature vPost = TimeSignature::FromDuration(beatEffectPre + beatPerBar - beatSplit, Sign(v));
 					vPost.Simplify(v.Denominator);
 					TrySet<GenericMember::TimeSignature_V>(get<0>(res.back()), vPost);
 					if (Beat beatEffectPost = beatEffectPre + beatPerBar; beatEffectPost < beatMax) {
@@ -2127,11 +2127,11 @@ namespace PeepoDrumKit
 					SetBeat(beatEffectPre, res.back());
 				}
 				if (beatEffectPre != beatMinX) {
-					vPre = SignatureFromDuration(beatMid - std::max(beatMinX, beatEffectPre), Sign(vX));
+					vPre = TimeSignature::FromDuration(beatMid - std::max(beatMinX, beatEffectPre), Sign(vX));
 					vPre.Simplify(vX.Denominator);
 				}
 				// -> /|| - - - - /|| - - -//- - /| - - /(||)
-				TimeSignature vMerged = SignatureFromDuration(vPre.GetDurationPerBar() + vY.GetDurationPerBar()).GetSimplified(vX.Denominator);
+				TimeSignature vMerged = TimeSignature::FromDuration(vPre.GetDurationPerBar() + vY.GetDurationPerBar()).GetSimplified(vX.Denominator);
 				TrySet<GenericMember::TimeSignature_V>(res.back(), vMerged);
 				if (vMerged == vX && std::size(res) > 1)
 					res.pop_back();

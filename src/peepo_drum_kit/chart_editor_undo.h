@@ -91,7 +91,7 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		static void RefreshChart(ChartCourse* Course, ChartCourseListType<TEvent>* Map)
 		{
-			if constexpr (TempoMapMemberPointer<TEvent> != nullptr) { Map->RebuildAccelerationStructure(); Course->RecalculateNoteStates(); }
+			if constexpr (TempoMapMemberPointer<TEvent> != nullptr) { Map->RebuildAccessor(); Course->RecalculateNoteStates(); }
 			else if constexpr (expect_type_v<TEvent, Note>) { Course->RecalculateNoteStates(); }
 		}
 
@@ -596,7 +596,7 @@ namespace PeepoDrumKit
 				for (const auto& data : ReplacedData)
 					TryAddOrReplaceGenericStruct(*Course, data.List, data.Value);
 				if (UpdateTempoMap)
-					Course->TempoMap.RebuildAccelerationStructure();
+					Course->TempoMap.RebuildAccessor();
 				if (UpdateTempoMap || UpdateNotes)
 					Course->RecalculateNoteStates();
 			}
@@ -609,7 +609,7 @@ namespace PeepoDrumKit
 						TryAddOrFuncGenericStruct(*Course, data.List, data.Value, [&](auto& v, auto&& vNew) { ReplacedData.emplace_back(data.List, std::move(v)); v = vNew; }); // safe replace
 				}
 				if (UpdateTempoMap)
-					Course->TempoMap.RebuildAccelerationStructure();
+					Course->TempoMap.RebuildAccessor();
 				if (UpdateTempoMap || UpdateNotes)
 					Course->RecalculateNoteStates();
 			}
@@ -641,7 +641,7 @@ namespace PeepoDrumKit
 				for (const auto& data : OldData)
 					TryAddOrReplaceGenericStruct(*Course, data.List, data.Value);
 				if (UpdateTempoMap)
-					Course->TempoMap.RebuildAccelerationStructure();
+					Course->TempoMap.RebuildAccessor();
 				if (UpdateTempoMap || UpdateNotes)
 					Course->RecalculateNoteStates();
 			}
@@ -651,7 +651,7 @@ namespace PeepoDrumKit
 				for (const auto& data : OldData)
 					TryRemoveGenericStruct(*Course, data.List, data.Value);
 				if (UpdateTempoMap)
-					Course->TempoMap.RebuildAccelerationStructure();
+					Course->TempoMap.RebuildAccessor();
 				if (UpdateTempoMap || UpdateNotes)
 					Course->RecalculateNoteStates();
 			}
@@ -696,7 +696,7 @@ namespace PeepoDrumKit
 					}, false, *Course, item.Value);
 				}
 				if (UpdateTempoMap)
-					Course->TempoMap.RebuildAccelerationStructure();
+					Course->TempoMap.RebuildAccessor();
 				if (UpdateTempoMap || UpdateNotes)
 					Course->RecalculateNoteStates();
 			}
@@ -759,7 +759,7 @@ namespace PeepoDrumKit
 				for (const auto& newData : NewData)
 					TrySet(*Course, newData.List, newData.Index, newData.Member, newData.OldValue);
 				if (UpdateTempoMap)
-					Course->TempoMap.RebuildAccelerationStructure();
+					Course->TempoMap.RebuildAccessor();
 				if (UpdateTempoMap || UpdateNotes)
 					Course->RecalculateNoteStates();
 			}
@@ -769,7 +769,7 @@ namespace PeepoDrumKit
 				for (const auto& newData : NewData)
 					TrySet(*Course, newData.List, newData.Index, newData.Member, newData.NewValue);
 				if (UpdateTempoMap)
-					Course->TempoMap.RebuildAccelerationStructure();
+					Course->TempoMap.RebuildAccessor();
 				if (UpdateTempoMap || UpdateNotes)
 					Course->RecalculateNoteStates();
 			}

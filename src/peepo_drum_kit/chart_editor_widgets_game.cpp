@@ -795,7 +795,7 @@ namespace PeepoDrumKit
 
 			Camera.LaneRect = laneRectBase + vec2{ 0, iLane * GameLaneSlice.TotalHeight() };
 
-			const TempoMapAccelerationStructure& tempoChanges = course->TempoMap.AccelerationStructure;
+			const TempoMapAccessor& tempoChanges = course->TempoMap.Accessor;
 			const SortedJPOSScrollChangesList& jposScrollChanges = course->JPOSScrollChanges;
 			const std::vector<TempoChange>& tempos = course->TempoMap.Tempo.Sorted;
 			const SortedGoGoRangesList& gogoRanges = course->GoGoRanges;
@@ -804,7 +804,7 @@ namespace PeepoDrumKit
 			const BeatAndTime exactCursorBeatAndTime = context.GetCursorBeatAndTime(course, true);
 			const Time cursorTimeOrAnimated = isPlayback ? exactCursorBeatAndTime.Time : animatedCursorTime;
 			const Beat cursorBeatOrAnimatedTrunc = isPlayback ? exactCursorBeatAndTime.Beat : course->TempoMap.TimeToBeat(animatedCursorTime, true);
-			const auto cursorHBScrollBeatOrAnimated = course->TempoMap.BeatAndTimeToHBScrollBeatTick(cursorBeatOrAnimatedTrunc, cursorTimeOrAnimated);
+			const auto cursorHBScrollBeatOrAnimated = course->TempoMap.ToHBScrollBeat(cursorBeatOrAnimatedTrunc, cursorTimeOrAnimated);
 			const CourseBeatRange range = context.Chart.GetUsedBeatRangeFast(*course);
 
 			const auto* lastGogo = gogoRanges.TryFindLastAtBeat(cursorBeatOrAnimatedTrunc);
@@ -972,11 +972,11 @@ namespace PeepoDrumKit
 				b8 isPreMoveTail = !(cursorTimeOrAnimated >= suddenMoveTimeTail);
 				if (isPreMoveHead) {
 					positionTime = suddenMoveTimeHead;
-					positionHBScrollBeat = course->TempoMap.BeatAndTimeToHBScrollBeatTick(course->TempoMap.TimeToBeat(positionTime, true), positionTime);
+					positionHBScrollBeat = course->TempoMap.ToHBScrollBeat(course->TempoMap.TimeToBeat(positionTime, true), positionTime);
 				}
 				if (isPreMoveTail) {
 					positionTimeEnd = suddenMoveTimeTail;
-					positionHBScrollBeatEnd = course->TempoMap.BeatAndTimeToHBScrollBeatTick(course->TempoMap.TimeToBeat(positionTimeEnd, true), positionTimeEnd);
+					positionHBScrollBeatEnd = course->TempoMap.ToHBScrollBeat(course->TempoMap.TimeToBeat(positionTimeEnd, true), positionTimeEnd);
 				}
 				vec2 laneHeadMove = !isPreMoveHead ? laneHeadOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTime, positionHBScrollBeat, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
 				vec2 laneTailMove = !isPreMoveTail ? laneTailOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTimeEnd, positionHBScrollBeatEnd, it.Tail.Time, it.Tail.Beat, it.Tail.Tempo, it.Tail.ScrollSpeed, it.Tail.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
@@ -1233,7 +1233,7 @@ namespace PeepoDrumKit
 								{ return attr.Beat.ToString() + " beats"; }));
 								ImGui::TextUnformatted("HBScroll Beat: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{
-									auto ticksHBScrollBeat = tempoChanges.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(attr.Beat, attr.Time);
+									auto ticksHBScrollBeat = tempoChanges.ToHBScrollBeat(attr.Beat, attr.Time);
 									return ASCII::ToString(ticksHBScrollBeat) + " beats";
 								}));
 								ImGui::TextUnformatted("Tempo: " + fmt([&](const NoteAttr& attr, const vec2& pos)

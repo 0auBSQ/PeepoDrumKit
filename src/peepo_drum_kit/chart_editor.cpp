@@ -48,7 +48,7 @@ namespace PeepoDrumKit
 		{
 			course->TempoMap.Tempo.Sorted = { TempoChange(Beat::Zero(), Tempo(160.0f)) };
 			course->TempoMap.Signature.Sorted = { TimeSignatureChange(Beat::Zero(), TimeSignature(4, 4)) };
-			course->TempoMap.RebuildAccelerationStructure();
+			course->TempoMap.RebuildAccessor();
 		}
 	}
 
@@ -79,7 +79,7 @@ namespace PeepoDrumKit
 			course->Notes_Normal.Sorted = { Note { Beat::FromTicks(0) }, Note { Beat::FromTicks(48) }, };
 			course->TempoMap.Tempo.Sorted = { TempoChange(Beat::Zero(), Tempo(240.0f)) };
 			course->TempoMap.Signature.Sorted = { TimeSignatureChange(Beat::Zero(), TimeSignature(7, 8)) };
-			course->TempoMap.RebuildAccelerationStructure();
+			course->TempoMap.RebuildAccessor();
 		}
 #endif
 	}
@@ -1422,7 +1422,7 @@ namespace PeepoDrumKit
 						SetIsSelected(false, typedList[i]);
 				},
 			}, *course, *courseRef);
-			course->TempoMap.RebuildAccelerationStructure();
+			course->TempoMap.RebuildAccessor();
 		}
 		course->Type = difficulty;
 

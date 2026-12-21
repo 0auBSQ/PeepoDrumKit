@@ -2199,7 +2199,7 @@ namespace PeepoDrumKit
 								Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
 								Gui::BeginDisabled(!context.RangeSelection.IsActiveAndHasEnd());
 								if (SpriteButton(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() })) {
-									auto timeSig = SignatureFromDuration(context.RangeSelection.GetDuration()).GetSimplified(4);
+									auto timeSig = TimeSignature::FromDuration(context.RangeSelection.GetDuration()).GetSimplified(4);
 									v->I32_V[0] = timeSig.Numerator;
 									v->I32_V[1] = timeSig.Denominator;
 									result->ValueChanged = (1 << components) - 1;
@@ -2591,8 +2591,8 @@ namespace PeepoDrumKit
 				}
 
 #if 0 // TODO:
-				Gui::Property::PropertyTextValueFunc("Score Init (TODO)", [&] { Gui::Text("%d", course.ScoreInit); });
-				Gui::Property::PropertyTextValueFunc("Score Diff (TODO)", [&] { Gui::Text("%d", course.ScoreDiff); });
+				Gui::Property::PropertyTextValueFunc("Score Init (TODO)", [&] { Gui::ToString("%d", course.ScoreInit); });
+				Gui::Property::PropertyTextValueFunc("Score Diff (TODO)", [&] { Gui::ToString("%d", course.ScoreDiff); });
 #endif
 				Gui::Property::PropertyTextValueFunc(UI_Str("COURSE_PROP_CREATOR"), [&]
 				{
@@ -2817,7 +2817,7 @@ namespace PeepoDrumKit
 					Gui::BeginDisabled(!hasRangeSelection);
 					if (SpriteButton(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
 					{
-						insertOrUpdateCursorSignatureChange(SignatureFromDuration(context.RangeSelection.GetDuration()).GetSimplified(4));
+						insertOrUpdateCursorSignatureChange(TimeSignature::FromDuration(context.RangeSelection.GetDuration()).GetSimplified(4));
 					}
 					Gui::EndDisabled();
 					if (!disallowRemoveButton && signatureChangeAtCursor != nullptr && signatureChangeAtCursor->Beat == cursorBeat)

@@ -601,11 +601,11 @@ namespace TJA
 		f32 Duration;
 	};
 
-	// Preserve the source subdivision and the order of commands sharing a beat.
+	// Preserve the source measure subdivision and the order of commands sharing a beat.
 	struct MeasureLayout
 	{
 		Beat Start, Duration;
-		size_t Slots = 0;
+		size_t Subdivs = 0;
 		std::vector<std::pair<Beat, ParsedChartCommandType>> Order;
 		struct Meter { Beat Offset; TimeSignature Value; std::string Text; }; // actual beat is Start + Offset; Text is `N/D`
 		std::vector<Meter> Meters;

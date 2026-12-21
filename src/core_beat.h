@@ -14,8 +14,8 @@ struct Beat
 	static constexpr Beat Zero() { return { 0, 0 }; }
 	static constexpr Beat FromBeats(i64 beats) { return { beats, 0 }; }
 	static constexpr Beat FromBars(i32 bars, i32 beatsPerBar = 4) { return FromBeats(i64(bars) * beatsPerBar); }
-	static Beat Fraction(i64 numerator, i64 denominator);
-	static Beat FromTicks(i32 ticks) { return Fraction(ticks, LegacyTicksPerBeat); }
+	static Beat FromFraction(i64 numerator, i64 denominator);
+	static Beat FromTicks(i32 ticks) { return FromFraction(ticks, LegacyTicksPerBeat); }
 	static Beat FromBeatsFraction(f64 value);
 	static constexpr Beat OpenEnd() { return { 1, -1 }; }
 	constexpr bool IsOpenEnd() const { return DenMinusOne == -1; }
@@ -37,7 +37,7 @@ struct Beat
 	Beat operator-(Beat other) const;
 	Beat operator*(i64 factor) const;
 	Beat operator/(i64 divisor) const;
-	Beat Ratio(Beat other) const;
+	Beat RatioTo(Beat other) const;
 	i32 operator/(Beat other) const;
 	Beat operator%(Beat other) const;
 	Beat& operator+=(Beat other) { return *this = *this + other; }
@@ -56,8 +56,8 @@ static_assert(std::is_trivially_copyable_v<Beat>);
 
 inline Beat abs(Beat beat) { return beat < Beat::Zero() ? -beat : beat; }
 inline Beat operator*(i64 v, Beat beat) { return beat * v; }
-// Least common multiple of reduced slot denominators. On string size overflow, return zero and the exact count.
-size_t RequiredSlots(const std::vector<Beat>& positions, std::string& exact);
+// Least common multiple of reduced subdivision denominators. On string size overflow, return zero and the exact count.
+size_t MinSubdivisions(const std::vector<Beat>& positions, std::string& exact);
 
 std::tuple<Beat, i64> FloorBeatToGridWithIdx(Beat beat, Beat grid);
 std::tuple<Beat, i64> RoundBeatToGridWithIdx(Beat beat, Beat grid);
@@ -71,7 +71,7 @@ inline Beat CeilBeatToGrid(Beat beat, Beat grid) { return std::get<Beat>(CeilBea
 // This is a UI limit, independent of the precision of imported or edited beats.
 constexpr i32 MaxGridBarDivision = 40320;
 constexpr b8 IsValidGridBarDivision(i32 division) { return division >= 1 && division <= MaxGridBarDivision; }
-inline Beat GetGridBeatSnap(i32 gridBarDivision) { return Beat::Fraction(4, std::clamp(gridBarDivision, 1, MaxGridBarDivision)); }
+inline Beat GetGridBeatSnap(i32 gridBarDivision) { return Beat::FromFraction(4, std::clamp(gridBarDivision, 1, MaxGridBarDivision)); }
 
 constexpr i64 GetBarDivision(i64 gridBarNumerator, i64 gridBarDenorminator)
 {
@@ -111,10 +111,11 @@ struct TimeSignature
 
 	constexpr TimeSignature() = default;
 	constexpr TimeSignature(i32 numerator, i32 denominator) : Numerator(numerator), Denominator(denominator) {}
+	static TimeSignature FromDuration(Beat beats, i32 sign = 1);
 
 	constexpr i32 GetBeatsPerBar() const { return Numerator; }
-	Beat GetDurationPerBeat() const { return Beat::Fraction(4, Denominator); }
-	Beat GetDurationPerBar() const { return Beat::Fraction(4LL * Numerator, Denominator); }
+	Beat GetDurationPerBeat() const { return Beat::FromFraction(4, Denominator); }
+	Beat GetDurationPerBar() const { return Beat::FromFraction(4LL * Numerator, Denominator); }
 
 	constexpr size_t size() const { return 2; }
 	constexpr i32* data() { return &Numerator; }
@@ -193,7 +194,6 @@ struct TimeSignature
 template <typename T, std::enable_if_t<!expect_type_v<T, TimeSignature>, bool> = true>
 constexpr auto operator*(T&& v, TimeSignature signature) { return signature * v; }
 constexpr b8 IsTimeSignatureSupported(TimeSignature v) { return v.Numerator != 0 && v.Numerator != I32Min && v.Denominator != 0 && v.Denominator != I32Min; }
-TimeSignature SignatureFromDuration(Beat beats, i32 sign = 1);
 constexpr TimeSignature MinAbsSafeTimeSignature = { 1, MaxGridBarDivision };
 constexpr TimeSignature SafetyCheckTimeSignature(TimeSignature v) { return (Sign(v) < 0) ? TimeSignature(ClampTop(v, -MinAbsSafeTimeSignature)) : TimeSignature(ClampBot(v, MinAbsSafeTimeSignature)); }
 
@@ -329,23 +329,23 @@ struct BeatSortedForwardIterator
 	inline T* Next(BeatSortedList<T>& sortedList, Beat nextBeat) { return const_cast<T*>(Next(std::as_const(sortedList), nextBeat)); }
 };
 
-struct TempoMapAccelerationStructure
+struct TempoMapAccessor
 {
 	// One anchor per distinct change beat. The last segment is open-ended.
 	struct Segment
 	{
 		Beat Start;
 		Time StartTime;
-		Complex Scroll;
-		f64 SecondsPerBeat;
-		Complex ScrollPerBeat;
+		Complex StartHBScrollBeat;
+		Time TimePerBeat;
+		Complex HBScrollBeatPerBeat;
 	};
 	std::vector<Segment> Segments;
-	std::vector<size_t> DirectionStarts;
-	const Segment& AtBeat(Beat beat) const;
-	Time ConvertBeatToTimeUsingLookupTableIndexing(Beat beat) const;
-	Beat ConvertTimeToBeatUsingLookupTableBinarySearch(Time time, bool truncTo0 = false) const;
-	Complex ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(Beat beat, Time time) const;
+	std::vector<size_t> TimeDirectionStarts;
+	const Segment& SegmentAt(Beat beat) const;
+	Time BeatToTime(Beat beat) const;
+	Beat TimeToBeat(Time time, bool truncTo0 = false) const;
+	Complex ToHBScrollBeat(Beat beat, Time time) const;
 
 	void Rebuild(const TempoChange* tempoChanges, size_t tempoCount, const HiSpeedChange* hiSpeedChanges, size_t hiSpeedCount, const TimeSignatureChange* signatureChanges, size_t signatureCount);
 };
@@ -365,17 +365,17 @@ struct SortedTempoMap
 	SortedTempoChangesList Tempo;
 	SortedHiSpeedChangesList HiSpeed;
 	SortedSignatureChangesList Signature;
-	TempoMapAccelerationStructure AccelerationStructure;
+	TempoMapAccessor Accessor;
 
 public:
-	inline SortedTempoMap() { RebuildAccelerationStructure(); }
+	inline SortedTempoMap() { RebuildAccessor(); }
 
 	// NOTE: Must manually be called every time a TempoChange has been edited otherwise Beat <-> Time conversions will be incorrect
-	inline void RebuildAccelerationStructure() { AccelerationStructure.Rebuild(Tempo.data(), Tempo.size(), HiSpeed.data(), HiSpeed.size(), Signature.data(), Signature.size()); }
-	inline Time BeatToTime(Beat beat) const { return AccelerationStructure.ConvertBeatToTimeUsingLookupTableIndexing(beat); }
+	inline void RebuildAccessor() { Accessor.Rebuild(Tempo.data(), Tempo.size(), HiSpeed.data(), HiSpeed.size(), Signature.data(), Signature.size()); }
+	inline Time BeatToTime(Beat beat) const { return Accessor.BeatToTime(beat); }
 	inline Beat TimeToBeat(Time time) const { return TimeToBeat(time, false); }
-	inline Beat TimeToBeat(Time time, bool truncTo0) const { return AccelerationStructure.ConvertTimeToBeatUsingLookupTableBinarySearch(time, truncTo0); }
-	inline Complex BeatAndTimeToHBScrollBeatTick(Beat beat, Time time) const { return AccelerationStructure.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(beat, time); }
+	inline Beat TimeToBeat(Time time, bool truncTo0) const { return Accessor.TimeToBeat(time, truncTo0); }
+	inline Complex ToHBScrollBeat(Beat beat, Time time) const { return Accessor.ToHBScrollBeat(beat, time); }
 
 	struct ForEachBeatBarData { TimeSignature Signature; Beat Beat; i32 BarIndex; b8 IsBar; };
 	template <typename Func>

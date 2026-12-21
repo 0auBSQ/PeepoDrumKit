@@ -419,7 +419,7 @@ namespace TJA
 			};
 			Beat num{}, den{};
 			if (decimal(inNum, num) && decimal(inDen, den)) {
-				*out = SignatureFromDuration(num.Ratio(den) * 4);
+				*out = TimeSignature::FromDuration(num.RatioTo(den) * 4);
 				return { IsTimeSignatureSupported(*out), true };
 			}
 			return { false, false };
@@ -1714,7 +1714,7 @@ namespace TJA
 				return false;
 			};
 
-			// Notes follow all commands at their slot. Recover the source order for
+			// Notes follow all commands at their measure subdivision. Recover the source order for
 			// simultaneous commands, including repeated commands of the same kind.
 			if (!inMeasure.Layout.Order.empty())
 			{
@@ -1741,26 +1741,26 @@ namespace TJA
 			const Beat length = abs(inMeasure.TimeSignature.GetDurationPerBar());
 			std::vector<Beat> positions; // ratio of measure, not ratio of beat
 			positions.reserve(tempBuffer.size());
-			bool needsSlots = false;
+			bool needsSubdivs = false;
 			for (const auto& entry : tempBuffer)
 			{
 				const Beat at = entry.TimeWithinMeasure;
 				if (at < Beat::Zero() || at >= length || (inMeasure.EndOnly && at != Beat::Zero()))
 					return fail("contains an event outside its measure.", inMeasure.StartTime + at);
-				needsSlots |= at != Beat::Zero() || entry.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
-				positions.push_back(at.Ratio(length));
+				needsSubdivs |= at != Beat::Zero() || entry.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
+				positions.push_back(at.RatioTo(length));
 			}
 			std::string exact;
-			size_t slots = RequiredSlots(positions, exact);
-			if (!slots)
-				return fail("needs " + exact + " slots, which cannot fit in a TJA text buffer.", inMeasure.StartTime);
-			const size_t source = inMeasure.Layout.Slots;
-			if (!inMeasure.EndOnly && source && source % slots == 0)
-				slots = source;
-			else if (!needsSlots)
-				slots = 0;
+			size_t subdivs = MinSubdivisions(positions, exact);
+			if (!subdivs)
+				return fail("needs writing " + exact + " note symbols, which cannot fit in a TJA text buffer.", inMeasure.StartTime);
+			const size_t source = inMeasure.Layout.Subdivs;
+			if (!inMeasure.EndOnly && source && source % subdivs == 0)
+				subdivs = source;
+			else if (!needsSubdivs)
+				subdivs = 0;
 
-			// Append rests in runs. Never allocate a ParsedChartCommand per empty slot.
+			// Append rests in runs. Never allocate a ParsedChartCommand per empty subdivision.
 			size_t written = 0;
 			auto append = [&](size_t count, NoteType type)
 			{
@@ -1774,15 +1774,15 @@ namespace TJA
 			for (size_t i = 0; i < tempBuffer.size(); ++i)
 			{
 				const auto& p = positions[i];
-				const size_t slot = static_cast<size_t>(p.Numerator()) * (slots / static_cast<size_t>(p.Denominator()));
-				if (slot < written)
+				const size_t div = static_cast<size_t>(p.Numerator()) * (subdivs / static_cast<size_t>(p.Denominator()));
+				if (div < written)
 					return fail("has overlapping notes or roll ends. Separate the notes before saving.", inMeasure.StartTime + tempBuffer[i].TimeWithinMeasure);
-				append(slot - written, NoteType::None);
+				append(div - written, NoteType::None);
 				auto& command = tempBuffer[i].ParsedCommand;
 				if (command.Type == ParsedChartCommandType::MeasureNotes) append(1, command.Param.MeasureNotes.Notes.front());
 				else outCommands.push_back(std::move(command));
 			}
-			append(slots - written, NoteType::None);
+			append(subdivs - written, NoteType::None);
 			tempBuffer.clear();
 			if (!inMeasure.EndOnly) outCommands.push_back(ParsedChartCommand{ ParsedChartCommandType::MeasureEnd });
 		}
@@ -1800,7 +1800,7 @@ namespace TJA
 			out.Measures.reserve(measureCount + 1);
 		}
 
-		// Count all slots, including rests, without allocating an event for each rest.
+		// Count all measure subdivisions, including rests, without allocating an event for each rest.
 		{
 			ConvertedMeasure* currentMeasure = &out.Measures.emplace_back();
 			currentMeasure->TimeSignature = DefaultTimeSignature;
@@ -1808,12 +1808,12 @@ namespace TJA
 			for (const ParsedChartCommand& command : inCourse.ChartCommands)
 			{
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
-					currentMeasure->Layout.Slots += command.Param.MeasureNotes.Notes.size();
+					currentMeasure->Layout.Subdivs += command.Param.MeasureNotes.Notes.size();
 				else if (command.Type == ParsedChartCommandType::MeasureEnd)
 					currentMeasure = &out.Measures.emplace_back();
 			}
 
-			// Resolve meter changes after counting slots.
+			// Resolve meter changes after counting measure subdivisions.
 			// A change after the last symbol of a nonempty bar normally belongs to the next bar, but:
 			// 1. In TaikoJiro, every #MEASURE (including pre-comma one) always applies from the start of current bar;
 			// 2. In TJAP3 and OpenTaiko, #MEASURE applies right from where it is defined, and pre-comma one acts like it belongs to the next bar;
@@ -1860,7 +1860,7 @@ namespace TJA
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
 				{
 					if (command.Param.MeasureNotes.Notes.empty()) continue;
-					const Beat step = currentMeasure->Layout.Duration / static_cast<i64>(currentMeasure->Layout.Slots);
+					const Beat step = currentMeasure->Layout.Duration / static_cast<i64>(currentMeasure->Layout.Subdivs);
 					for (const NoteType note : command.Param.MeasureNotes.Notes)
 					{
 						if (note != NoteType::None)

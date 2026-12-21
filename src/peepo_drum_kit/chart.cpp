@@ -326,7 +326,7 @@ namespace PeepoDrumKit
 
 			outCourse.OtherMetadata = inCourse.CourseMetadata.Others;
 
-			outCourse.TempoMap.RebuildAccelerationStructure();
+			outCourse.TempoMap.RebuildAccessor();
 			outCourse.RecalculateNoteStates();
 
 			// Each measure separator starts the next measure, including the sentinel after the final bar.
@@ -435,7 +435,7 @@ namespace PeepoDrumKit
 			inCourse.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 			{
 				if (!range.Contains(it.Beat)) return ControlFlow::Break;
-				// A command can sit after the final comma. A note or roll tail needs a slot.
+				// A command can sit after the final comma. A note or roll tail needs a measure subdivision and hence a full measure.
 				const bool boundary = it.Beat == end && it.Beat > Beat::Zero() && lastNoteEnd < end;
 				const size_t index = outConvertedMeasures.size();
 				auto& measure = outConvertedMeasures.emplace_back();
