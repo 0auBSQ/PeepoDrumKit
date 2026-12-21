@@ -842,8 +842,10 @@ namespace TJA
 					} break;
 					case Key::Chart_MEASURE:
 					{
-						// After the last symbol, a change before the comma is at the next bar.
-						if (currentMeasureNoteCount > 0) pendingMeterLine = lineIndex;
+						// After the last symbol, a change before the comma is normally at the next bar,
+						// but in TaikoJiro, #MEASURE in this case applies from the start of current bar.
+						if (currentlyInBetweenMeasure)
+							pendingMeterLine = lineIndex;
 						TimeSignature sig;
 						auto [success, simplified] = tryParseTimeSignature(in, &sig);
 						if (!success) {
@@ -1123,7 +1125,6 @@ namespace TJA
 				if (currentlyBetweenChartStartAndEnd)
 				{
 					b8 hasSpaces = false;
-					currentlyInBetweenMeasure = true;
 
 					ParsedChartCommand& newCommand = pushChartCommand(ParsedChartCommandType::MeasureNotes);
 					newCommand.Param.MeasureNotes.Notes.reserve(token.ValueString.size());
@@ -1147,7 +1148,7 @@ namespace TJA
 						} else {
 							if (pendingMeterLine >= 0)
 							{
-								outErrors.Push(pendingMeterLine, "Time signature changes inside a measure are ambiguous");
+								outErrors.Push(pendingMeterLine, "Time signature changes inside a measure are ambiguous (including when just before the comma)");
 								pendingMeterLine = -1;
 							}
 							// Keep unsupported notes as rests so later symbols keep their timing.
@@ -1167,6 +1168,7 @@ namespace TJA
 
 							newCommand.Param.MeasureNotes.Notes.push_back(parsedNoteTypeOrNone);
 							currentMeasureNoteCount++;
+							currentlyInBetweenMeasure = true;
 						}
 					}
 				}
@@ -1593,7 +1595,7 @@ namespace TJA
 		}
 	}
 
-	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, std::string* error)
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, std::string* error, std::vector<std::string>* warnings)
 	{
 		struct TempCommand { Beat TimeWithinMeasure; ParsedChartCommand ParsedCommand; size_t Order = SIZE_MAX; };
 		std::vector<TempCommand> tempBuffer;
@@ -1604,24 +1606,14 @@ namespace TJA
 		TimeSignature lastSignature = DefaultTimeSignature;
 		for (const ConvertedMeasure& inMeasure : inMeasures)
 		{
-			const auto& meters = inMeasure.Layout.Meters;
-			if (!meters.empty() && meters.back().Value == inMeasure.TimeSignature)
-			{
-				for (const auto& meter : meters)
-				{
-					auto& command = tempBuffer.emplace_back(TempCommand{ meter.Offset }).ParsedCommand;
-					command.Type = ParsedChartCommandType::ChangeTimeSignature;
-					command.Param.ChangeTimeSignature.Value = meter.Value;
-					command.Param.RawLine = meter.Text;
-				}
-			}
-			else if (inMeasure.TimeSignature != lastSignature)
-			{
-				auto& command = tempBuffer.emplace_back(TempCommand{ Beat::Zero() }).ParsedCommand;
-				command.Type = ParsedChartCommandType::ChangeTimeSignature;
-				command.Param.ChangeTimeSignature.Value = inMeasure.TimeSignature;
-			}
 			lastSignature = inMeasure.TimeSignature;
+			for (const auto& meter : inMeasure.Layout.Meters)
+			{
+				auto& command = tempBuffer.emplace_back(TempCommand{ meter.Offset }).ParsedCommand;
+				command.Type = ParsedChartCommandType::ChangeTimeSignature;
+				lastSignature = command.Param.ChangeTimeSignature.Value = meter.Value;
+				command.Param.RawLine = meter.Text;
+			}
 
 			for (const ConvertedGoGoChange& gogoChange : inMeasure.GoGoChanges)
 			{
@@ -1732,10 +1724,10 @@ namespace TJA
 				for (auto& item : tempBuffer)
 				{
 					if (item.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes) continue;
-					auto& matching = indices[{ item.TimeWithinMeasure, item.ParsedCommand.Type }];
-					if (matching.empty()) continue;
-					item.Order = matching.back();
-					matching.pop_back();
+					auto matching = indices.find({ item.TimeWithinMeasure, item.ParsedCommand.Type });
+					if (matching == indices.end() || matching->second.empty()) continue;
+					item.Order = matching->second.back();
+					matching->second.pop_back();
 				}
 			}
 			std::stable_sort(tempBuffer.begin(), tempBuffer.end(), [](const TempCommand& a, const TempCommand& b)
@@ -1820,23 +1812,29 @@ namespace TJA
 					currentMeasure = &out.Measures.emplace_back();
 			}
 
-			// Resolve meter changes after counting slots. A change after the
-			// last symbol of a nonempty bar belongs to the next bar.
+			// Resolve meter changes after counting slots.
+			// A change after the last symbol of a nonempty bar normally belongs to the next bar, but:
+			// 1. In TaikoJiro, every #MEASURE (including pre-comma one) always applies from the start of current bar;
+			// 2. In TJAP3 and OpenTaiko, #MEASURE applies right from where it is defined, and pre-comma one acts like it belongs to the next bar;
+			//     * each #MEASURE contributes a bar length of (#MEASURE × (note symbols after this #MEASURE) ÷ (total note symbols)) for the current bar
+			// 3. In PeepoDrumKit's Chart Timeline window, mid-measure (including pre-comma one) #MEASURE applies from the next bar.
+			//     * 3. is followed to ensure import & export consistency.
 			currentMeasure = out.Measures.data();
 			size_t consumed = 0;
-			TimeSignature active = DefaultTimeSignature;
+			TimeSignature last = DefaultTimeSignature;
 			for (const auto& command : inCourse.ChartCommands)
 			{
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
 					consumed += command.Param.MeasureNotes.Notes.size();
 				else if (command.Type == ParsedChartCommandType::ChangeTimeSignature)
 				{
-					active = command.Param.ChangeTimeSignature.Value;
-					if (!consumed || consumed < currentMeasure->Layout.Slots) currentMeasure->TimeSignature = active;
+					last = command.Param.ChangeTimeSignature.Value;
+					if (!consumed) // consistently effective at bar start
+						currentMeasure->TimeSignature = last;
 				}
 				else if (command.Type == ParsedChartCommandType::MeasureEnd)
 				{
-					(++currentMeasure)->TimeSignature = active;
+					(++currentMeasure)->TimeSignature = last;
 					consumed = 0;
 				}
 			}
@@ -1872,6 +1870,7 @@ namespace TJA
 				}
 				else if (command.Type != ParsedChartCommandType::MeasureEnd)
 				{
+					// A change after the last symbol of a nonempty bar belongs to the next bar
 					const bool atEnd = currentTimeWithinMeasure == currentMeasure->Layout.Duration && currentMeasure != &out.Measures.back();
 					auto& layout = (atEnd ? currentMeasure + 1 : currentMeasure)->Layout;
 					const auto offset = atEnd ? Beat::Zero() : currentTimeWithinMeasure;

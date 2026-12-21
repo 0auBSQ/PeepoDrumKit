@@ -331,7 +331,7 @@ namespace PeepoDrumKit
 	template <>
 	constexpr HiSpeedChange FallbackEvent<HiSpeedChange> = { Beat::Zero(), FallbackHiSpeed };
 	template <>
-	constexpr TimeSignatureChange FallbackEvent<TimeSignatureChange> = {Beat::Zero(), FallbackTimeSignature};
+	inline TimeSignatureChange FallbackEvent<TimeSignatureChange> = {Beat::Zero(), FallbackTimeSignature};
 
 	struct ScrollChange
 	{
@@ -675,7 +675,7 @@ namespace PeepoDrumKit
 	void DebugCompareCharts(const ChartProject& chartA, const ChartProject& chartB, DebugCompareChartsOnMessageFunc onMessageFunc);
 
 	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out);
-	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, std::string* error = nullptr);
+	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr);
 }
 
 namespace PeepoDrumKit
@@ -1200,7 +1200,6 @@ namespace PeepoDrumKit
 		union PODData
 		{
 			TempoChange Tempo;
-			TimeSignatureChange Signature;
 			Note Note;
 			ScrollChange Scroll;
 			BarLineChange BarLine;
@@ -1218,6 +1217,7 @@ namespace PeepoDrumKit
 		struct NonTrivialData
 		{
 			LyricChange Lyric;
+			TimeSignatureChange Signature;
 		} NonTrivial {};
 
 		GenericListStruct(const GenericListStruct& other) {
@@ -1289,7 +1289,7 @@ namespace PeepoDrumKit
 	constexpr decltype(auto) get(GenericListStructT&& inValue)
 	{
 		if constexpr (List == GenericList::TempoChanges) return (std::forward<GenericListStructT>(inValue).POD.Tempo);
-		else if constexpr (List == GenericList::SignatureChanges) return (std::forward<GenericListStructT>(inValue).POD.Signature);
+		else if constexpr (List == GenericList::SignatureChanges) return (std::forward<GenericListStructT>(inValue).NonTrivial.Signature);
 		else if constexpr (List == GenericList::Notes_Normal) return (std::forward<GenericListStructT>(inValue).POD.Note);
 		else if constexpr (List == GenericList::Notes_Expert) return (std::forward<GenericListStructT>(inValue).POD.Note);
 		else if constexpr (List == GenericList::Notes_Master) return (std::forward<GenericListStructT>(inValue).POD.Note);

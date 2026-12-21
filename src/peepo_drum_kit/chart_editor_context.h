@@ -85,6 +85,7 @@ namespace PeepoDrumKit
 
 		void ResetChartsCompared() { ChartsCompared = { { ChartSelectedCourse, { ChartSelectedBranch } } }; CompareMode = false; }
 		std::string ExportError;
+		std::vector<std::string> ExportWarnings;
 		b8 TrySaveChartToFile(std::string_view filePath, b8 createBackup);
 
 		void ReplaceChart(ChartProject&& chart, std::string filePath)

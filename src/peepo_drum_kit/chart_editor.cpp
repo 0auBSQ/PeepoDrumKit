@@ -1436,7 +1436,8 @@ namespace PeepoDrumKit
 
 		TJA::ParsedTJA tja;
 		ExportError.clear();
-		if (!ConvertChartProjectToTJA(Chart, tja, true, &ExportError))
+		ExportWarnings.clear();
+		if (!ConvertChartProjectToTJA(Chart, tja, true, &ExportError, &ExportWarnings))
 			return false;
 
 		// Stage Save As paths in the export. A failed write must leave the live project untouched.
@@ -1488,6 +1489,14 @@ namespace PeepoDrumKit
 			Shell::ShowMessageBox(message, "Peepo Drum Kit - Save failed",
 				Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Error, ApplicationHost::GlobalState.NativeWindowHandle);
 			return false;
+		}
+		if (!context.ExportWarnings.empty()) {
+			std::string message = "Saved the chart to\n\"" + std::string(filePath) + "\" with the following warnings:\n\n";
+			for (const auto& warn : context.ExportWarnings)
+				message += warn + '\n';
+			message += "\nYour edits have been saved.";
+			Shell::ShowMessageBox(message, "Peepo Drum Kit - Saved with warnings",
+				Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Warning, ApplicationHost::GlobalState.NativeWindowHandle);
 		}
 		createBackupOfOriginalTJABeforeOverwriteSave = false;
 		return true;

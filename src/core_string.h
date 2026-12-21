@@ -171,7 +171,13 @@ namespace ASCII
 		for (size_t absoluteIndex = 0; absoluteIndex < separatedList.size(); absoluteIndex++)
 		{
 			const std::string_view separatedValue = separatedList.substr(absoluteIndex, separatedList.find_first_of(separator, absoluteIndex) - absoluteIndex);
-			perValueFunc(separatedValue);
+			if constexpr (expect_type_v<std::invoke_result_t<Func, const std::string_view&>, ControlFlow>) {
+				if (perValueFunc(separatedValue) == ControlFlow::Break)
+					return;
+			}
+			else {
+				perValueFunc(separatedValue);
+			}
 			absoluteIndex += separatedValue.size();
 		}
 	}

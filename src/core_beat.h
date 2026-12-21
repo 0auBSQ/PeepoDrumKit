@@ -225,11 +225,14 @@ namespace PeepoDrumKit {
 
 	struct TimeSignatureChange
 	{
-		constexpr TimeSignatureChange() = default;
-		constexpr TimeSignatureChange(Beat beat, TimeSignature signature) : Beat(beat), Signature(signature) {}
+		TimeSignatureChange() = default;
+		TimeSignatureChange(Beat beat, TimeSignature signature, std::string strSignature = "")
+			: Beat(beat), Signature(signature), StrSignature(strSignature)
+		{ }
 
 		Beat Beat = {};
 		TimeSignature Signature = {};
+		std::string StrSignature = {};
 		b8 IsSelected = false;
 	};
 }

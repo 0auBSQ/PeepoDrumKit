@@ -1476,7 +1476,12 @@ namespace PeepoDrumKit
 				{
 				case GenericList::TempoChanges: append("Tempo", ToString(data.Tempo.Tempo.BPM)); break;
 				case GenericList::SignatureChanges:
-					append("TimeSignature", ToString(data.Signature.Signature.Numerator) + ", " + ToString(data.Signature.Signature.Denominator));
+					{
+						const auto& event = item.Value.NonTrivial.Signature;
+						const auto& signature = event.Signature;
+						const auto& strSignature = event.StrSignature;
+						append("TimeSignature", ToString(signature.Numerator) + ", " + ToString(signature.Denominator) + ", " + strSignature);
+					}
 					break;
 				case GenericList::Notes_Normal:
 				case GenericList::Notes_Expert:
@@ -1579,6 +1584,7 @@ namespace PeepoDrumKit
 					newItemValue.Beat = start;
 					newItemValue.Signature.Numerator = parsedParams[1].I32;
 					newItemValue.Signature.Denominator = parsedParams[2].I32;
+					newItemValue.StrSignature = parsedParams[3].Str;
 					valid &= IsTimeSignatureSupported(newItemValue.Signature);
 				}
 				else if (itemType == "Note")
@@ -2194,7 +2200,7 @@ namespace PeepoDrumKit
 			const Beat start = GetBeat(item);
 			if (start < Beat::Zero() || start.IsOpenEnd())
 				return true;
-			if (item.List == GenericList::SignatureChanges && !IsTimeSignatureSupported(item.Value.POD.Signature.Signature)) return true;
+			if (item.List == GenericList::SignatureChanges && !IsTimeSignatureSupported(get<GenericList::SignatureChanges>(item.Value).Signature)) return true;
 			const Beat end = start + GetBeatDuration(item);
 			if ((item.List == GenericList::GoGoRanges || (IsNotesList(item.List) && IsLongNote(item.Value.POD.Note.Type))) && end <= start) return true;
 			if (row.Overlaps(item.List, start, end))

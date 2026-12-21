@@ -234,7 +234,6 @@ namespace PeepoDrumKit
 
 			outCourse.TempoMap.Tempo.Sorted.clear();
 			outCourse.TempoMap.Signature.Sorted = { TimeSignatureChange(Beat::Zero(), TimeSignature(4, 4)) };
-			TimeSignature lastSignature = TimeSignature(4, 4);
 
 			i32 currentBalloonIndex = 0;
 
@@ -281,11 +280,8 @@ namespace PeepoDrumKit
 					}
 				}
 
-				if (inMeasure.TimeSignature != lastSignature)
-				{
-					outCourse.TempoMap.Signature.InsertOrUpdate(TimeSignatureChange(inMeasure.StartTime, inMeasure.TimeSignature));
-					lastSignature = inMeasure.TimeSignature;
-				}
+				for (const auto& inSignatureChange : inMeasure.Layout.Meters)
+					outCourse.TempoMap.Signature.InsertOrUpdate(TimeSignatureChange(inMeasure.StartTime + inSignatureChange.Offset, inSignatureChange.Value, inSignatureChange.Text ));
 
 				for (const TJA::ConvertedTempoChange& inTempoChange : inMeasure.TempoChanges)
 					outCourse.TempoMap.Tempo.Sorted.emplace_back(inMeasure.StartTime + inTempoChange.TimeWithinMeasure, inTempoChange.Tempo);
@@ -345,7 +341,7 @@ namespace PeepoDrumKit
 		return true;
 	}
 
-	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment, std::string* error)
+	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment, std::string* error, std::vector<std::string>* warnings)
 	{
 		static constexpr cstr FallbackTJAChartTitle = "Untitled Chart";
 		out.Metadata.TITLE = !in.ChartTitle.empty() ? in.ChartTitle : FallbackTJAChartTitle;
@@ -372,18 +368,18 @@ namespace PeepoDrumKit
 			out.PeepoDrumKitCommentDate = BuildInfo::CompilationDateParsed;
 		}
 
-		auto hasInitialTempoCommand = [](const ChartCourse& course)
+		auto hasInitialCommand = [](const ChartCourse& course, TJA::ParsedChartCommandType commandType)
 		{
 			if (course.ImportedMeasures.empty()) return false;
 			const auto& order = course.ImportedMeasures.front().Order;
-			return std::find(order.begin(), order.end(), std::make_pair(Beat::Zero(), TJA::ParsedChartCommandType::ChangeTempo)) != order.end();
+			return std::find(order.begin(), order.end(), std::make_pair(Beat::Zero(), commandType)) != order.end();
 		};
 		if (!in.Courses.empty())
 		{
 			if (!in.Courses[0]->TempoMap.Tempo.empty())
 			{
 				const TempoChange* initialTempo = in.Courses[0]->TempoMap.Tempo.TryFindLastAtBeat(Beat::Zero());
-				out.Metadata.BPM = hasInitialTempoCommand(*in.Courses[0]) ? in.ImportedBPM :
+				out.Metadata.BPM = hasInitialCommand(*in.Courses[0], TJA::ParsedChartCommandType::ChangeTempo) ? in.ImportedBPM :
 					(initialTempo != nullptr) ? initialTempo->Tempo : FallbackTempo;
 			}
 		}
@@ -449,8 +445,11 @@ namespace PeepoDrumKit
 				if (index < inCourse.ImportedMeasures.size())
 				{
 					const auto& original = inCourse.ImportedMeasures[index];
-					if (original.Start == it.Beat && original.Duration == abs(it.Signature.GetDurationPerBar()))
-						measure.Layout = original;
+					if (original.Start == it.Beat && original.Duration == abs(it.Signature.GetDurationPerBar())) {
+						measure.Layout.Order = original.Order; // to override Order if unchanged
+						measure.Layout.Subdivs = original.Subdivs; // to override Subdivs if unchanged
+						// Use TempoMap.Signature over Meter, where changes are handled
+					}
 				}
 				return it.Beat >= end ? ControlFlow::Break : ControlFlow::Continue;
 			});
@@ -470,22 +469,28 @@ namespace PeepoDrumKit
 				return (it == measures.rend()) ? nullptr : &*it;
 			};
 
-			// A meter change can only take effect on a bar boundary in TJA.
-			// Do not silently move an edited signature to the next measure.
+			// A meter change only has consistent effect across simulators if on a bar boundary in TJA.
+			// Do not silently move an edited signature to the next measure; kept it at where it is defined.
 			for (const auto& change : inCourse.TempoMap.Signature)
 			{
-				const auto* measure = tryFindMeasureForBeat(outConvertedMeasures, change.Beat);
-				if (!measure || measure->StartTime != change.Beat)
-				{
-					if (error) *error = "Course " + std::to_string(out.Courses.size()) + " has a time signature at beat " +
-						change.Beat.ToString() + ". Move it to a bar boundary before saving.";
+				auto* outConvertedMeasure = tryFindMeasureForBeat(outConvertedMeasures, change.Beat);
+				if (assert(outConvertedMeasure != nullptr); outConvertedMeasure == nullptr)
 					return false;
+				if (outConvertedMeasure->StartTime != change.Beat)
+				{
+					if (warnings) {
+						warnings->push_back(
+							"Course " + std::to_string(out.Courses.size()) + " has a time signature at beat " +
+							change.Beat.ToString() + ", which behavior differ by simulators. Move it to a bar boundary to ensure consistent behaviors.");
+					}
 				}
+				if (!(change.Beat == Beat::Zero() && !hasInitialCommand(inCourse, TJA::ParsedChartCommandType::ChangeTimeSignature) && &change == &inCourse.TempoMap.Signature[0] && change.Signature == FallbackTimeSignature))
+					outConvertedMeasure->Layout.Meters.push_back({ change.Beat - outConvertedMeasure->StartTime, change.Signature, change.StrSignature });
 			}
 
 			for (const TempoChange& inTempoChange : inCourse.TempoMap.Tempo)
 			{
-				if (!(inTempoChange.Beat == Beat::Zero() && !hasInitialTempoCommand(inCourse) && &inTempoChange == &inCourse.TempoMap.Tempo[0] && inTempoChange.Tempo.BPM == out.Metadata.BPM.BPM))
+				if (!(inTempoChange.Beat == Beat::Zero() && !hasInitialCommand(inCourse, TJA::ParsedChartCommandType::ChangeTempo) && &inTempoChange == &inCourse.TempoMap.Tempo[0] && inTempoChange.Tempo.BPM == out.Metadata.BPM.BPM))
 				{
 					TJA::ConvertedMeasure* outConvertedMeasure = tryFindMeasureForBeat(outConvertedMeasures, inTempoChange.Beat);
 					if (assert(outConvertedMeasure != nullptr); outConvertedMeasure != nullptr)
@@ -598,7 +603,7 @@ namespace PeepoDrumKit
 					outConvertedMeasureEnd->GoGoChanges.push_back(TJA::ConvertedGoGoChange{ (endTime - outConvertedMeasureEnd->StartTime), false });
 			}
 
-			if (!TJA::ConvertConvertedMeasuresToParsedCommands(outConvertedMeasures, outCourse.ChartCommands, error))
+			if (!TJA::ConvertConvertedMeasuresToParsedCommands(outConvertedMeasures, outCourse.ChartCommands, error, warnings))
 			{
 				if (error) *error = "Course " + std::to_string(out.Courses.size()) + ", " + *error;
 				return false;
