@@ -755,12 +755,27 @@ namespace PeepoDrumKit
 			{
 				SortedNotesList& notes = context.ChartSelectedCourse->GetNotes(context.ChartSelectedBranch);
 
-				int _donCount = notes.CountIf([](Note N) {return IsDonNote(N.Type);});
-				int _kaCount = notes.CountIf([](Note N) {return IsKaNote(N.Type);});
-				int _kaDonCount = notes.CountIf([](Note N) {return IsKaDonNote(N.Type);});
-				int _adLibCount = notes.CountIf([](Note N) {return IsAdlibNote(N.Type);});
-				int _bombCount = notes.CountIf([](Note N) {return IsBombNote(N.Type);});
-				int _maxCombo = _donCount + _kaCount + _kaDonCount;
+				int _donCount = 0, _kaCount = 0, _kaDonCount = 0, _adLibCount = 0, _bombCount = 0, _maxCombo = 0;
+				int red = 0, yellow = 0, pink = 0, clap = 0;
+				for (const auto& note : notes)
+				{
+					_adLibCount += IsAdlibNote(note.Type);
+					_bombCount += IsBombNote(note.Type);
+					if (!IsComboNote(note.Type)) continue;
+					++_maxCombo;
+					switch (GetBongoHit(note.Type, course.GameTypeAt(note.BeatTime)))
+					{
+					case BongoHit::Red: ++red; break;
+					case BongoHit::Yellow: ++yellow; break;
+					case BongoHit::Pink: ++pink; break;
+					case BongoHit::Clap: ++clap; break;
+					default:
+						_donCount += IsDonNote(note.Type);
+						_kaCount += IsKaNote(note.Type);
+						_kaDonCount += IsKaDonNote(note.Type);
+						break;
+					}
+				}
 
 				f64 _density = _maxCombo / chart.ChartDuration.Seconds;
 
@@ -788,6 +803,20 @@ namespace PeepoDrumKit
 				Gui::Text("KaDon: %d", _kaDonCount);
 				Gui::PopStyleColor();
 
+				if (red + yellow + pink + clap > 0)
+				{
+					auto count = [](BongoHit hit, cstr label, int value)
+					{
+						Gui::PushStyleColor(ImGuiCol_Text, BongoHitColor(hit));
+						Gui::Text("%s: %d", label, value);
+						Gui::PopStyleColor();
+					};
+					count(BongoHit::Red, UI_Str("NOTE_TYPE_BONGO_RED"), red);
+					count(BongoHit::Yellow, UI_Str("NOTE_TYPE_BONGO_YELLOW"), yellow);
+					count(BongoHit::Pink, UI_Str("NOTE_TYPE_BONGO_PINK"), pink);
+					count(BongoHit::Clap, UI_Str("NOTE_TYPE_BONGO_CLAP"), clap);
+				}
+
 				Gui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 255, 255));
 				Gui::Text("Adlib: %d", _adLibCount);
 				Gui::PopStyleColor();
@@ -803,6 +832,31 @@ namespace PeepoDrumKit
 
 		}
 		Gui::PopFont();
+	}
+
+	std::string NoteTypeLabel(NoteType type)
+	{
+		auto pair = [](cstr taiko, cstr bongo) { return std::string(taiko) + " / " + bongo; };
+		switch (type)
+		{
+		case NoteType::Don: return pair(UI_Str("NOTE_TYPE_DON"), UI_Str("NOTE_TYPE_BONGO_RED"));
+		case NoteType::DonBig: return pair(UI_Str("NOTE_TYPE_DON_BIG"), UI_Str("NOTE_TYPE_BONGO_PINK"));
+		case NoteType::Ka: return pair(UI_Str("NOTE_TYPE_KA"), UI_Str("NOTE_TYPE_BONGO_YELLOW"));
+		case NoteType::KaBig: return pair(UI_Str("NOTE_TYPE_KA_BIG"), UI_Str("NOTE_TYPE_BONGO_CLAP"));
+		case NoteType::Drumroll: return pair(UI_Str("NOTE_TYPE_DRUMROLL"), UI_Str("NOTE_TYPE_ROLL_PO"));
+		case NoteType::DrumrollBig: return pair(UI_Str("NOTE_TYPE_DRUMROLL_BIG"), UI_Str("NOTE_TYPE_ROLL_DOUBLE"));
+		case NoteType::Balloon: return UI_Str("NOTE_TYPE_BALLOON");
+		case NoteType::BalloonSpecial: return UI_Str("NOTE_TYPE_BALLOON_EX");
+		case NoteType::DonBigHand: return pair(UI_Str("NOTE_TYPE_DON_HAND"), UI_Str("NOTE_TYPE_BONGO_PINK")) + " [A]";
+		case NoteType::KaBigHand: return pair(UI_Str("NOTE_TYPE_KA_HAND"), UI_Str("NOTE_TYPE_BONGO_CLAP")) + " [B]";
+		case NoteType::KaDon: return pair(UI_Str("NOTE_TYPE_KADON"), UI_Str("NOTE_TYPE_BONGO_PINK")) + " [G]";
+		case NoteType::Bomb: return UI_Str("NOTE_TYPE_BOMB");
+		case NoteType::Adlib: return UI_Str("NOTE_TYPE_ADLIB");
+		case NoteType::Fuse: return UI_Str("NOTE_TYPE_FUSEROLL");
+		case NoteType::RollClap: return pair(UI_Str("NOTE_TYPE_DRUMROLL_BIG"), UI_Str("NOTE_TYPE_ROLL_CLAP")) + " [H]";
+		case NoteType::RollPa: return pair(UI_Str("NOTE_TYPE_DRUMROLL"), UI_Str("NOTE_TYPE_ROLL_PA")) + " [I]";
+		default: return {};
+		}
 	}
 
 	void ChartHelpWindow::DrawGui(ChartContext& context)
@@ -885,19 +939,32 @@ namespace PeepoDrumKit
 					row([] { Gui::Text("Slow (Action)"); }, [] { Gui::Text("Alt + { Action }"); });
 					rowSeparator();
 					row([] { Gui::Text("Play / pause"); }, [] { Gui::Text(ToShortcutString(*Settings.Input.Timeline_TogglePlayback).Data); });
-					row([] { Gui::Text("Add / remove note"); }, []
+					row([] { Gui::Text("Taiko / Bongo"); }, [] { Gui::Text("Add / remove note"); });
+					auto noteRow = [&](NoteType type, const MultiInputBinding& keys, bool alt = false)
 					{
-						Gui::Text("%s / %s / %s / %s",
-							ToShortcutString(Settings.Input.Timeline_PlaceNoteKa->Slots[0]).Data, ToShortcutString(Settings.Input.Timeline_PlaceNoteDon->Slots[0]).Data,
-							ToShortcutString(Settings.Input.Timeline_PlaceNoteDon->Slots[1]).Data, ToShortcutString(Settings.Input.Timeline_PlaceNoteKa->Slots[1]).Data);
-					});
-					row([] { Gui::Text("Add long note"); }, []
-					{
-						Gui::Text("%s / %s / %s / %s",
-							ToShortcutString(Settings.Input.Timeline_PlaceNoteBalloon->Slots[0]).Data, ToShortcutString(Settings.Input.Timeline_PlaceNoteDrumroll->Slots[0]).Data,
-							ToShortcutString(Settings.Input.Timeline_PlaceNoteDrumroll->Slots[1]).Data, ToShortcutString(Settings.Input.Timeline_PlaceNoteBalloon->Slots[1]).Data);
-					});
-					row([] { Gui::Text("Add big note"); }, [] { Gui::Text("Alt + { Note }"); });
+						row([&] { Gui::TextWrapped("%s", NoteTypeLabel(type).c_str()); }, [&]
+						{
+							std::string shortcuts;
+							for (const auto& key : keys)
+							{
+								if (!shortcuts.empty()) shortcuts += " / ";
+								if (alt) shortcuts += "Alt + ";
+								shortcuts += ToShortcutString(key).Data;
+							}
+							Gui::TextWrapped("%s", shortcuts.c_str());
+						});
+					};
+					noteRow(NoteType::Don, *Settings.Input.Timeline_PlaceNoteDon);
+					noteRow(NoteType::Ka, *Settings.Input.Timeline_PlaceNoteKa);
+					noteRow(NoteType::DonBig, *Settings.Input.Timeline_PlaceNoteDon, true);
+					noteRow(NoteType::KaBig, *Settings.Input.Timeline_PlaceNoteKa, true);
+					noteRow(NoteType::Drumroll, *Settings.Input.Timeline_PlaceNoteDrumroll);
+					noteRow(NoteType::DrumrollBig, *Settings.Input.Timeline_PlaceNoteDrumroll, true);
+					noteRow(NoteType::RollPa, *Settings.Input.Timeline_PlaceNoteRollPa);
+					noteRow(NoteType::RollClap, *Settings.Input.Timeline_PlaceNoteRollClap);
+					noteRow(NoteType::Balloon, *Settings.Input.Timeline_PlaceNoteBalloon);
+					noteRow(NoteType::BalloonSpecial, *Settings.Input.Timeline_PlaceNoteBalloon, true);
+					rowSeparator();
 					row([] { Gui::Text("Fill range-selection with notes"); }, [] { Gui::Text("Shift + { Note }"); });
 					row([] { Gui::Text("Start / end range-selection"); }, [] { Gui::Text(ToShortcutString(*Settings.Input.Timeline_StartEndRangeSelection).Data); });
 					row([] { Gui::Text("Grid division"); }, [] { Gui::Text("Mouse [X1/X2] / [%s/%s]", ToShortcutString(*Settings.Input.Timeline_IncreaseGridDivision).Data, ToShortcutString(*Settings.Input.Timeline_DecreaseGridDivision).Data); });
@@ -1537,6 +1604,7 @@ namespace PeepoDrumKit
 							isAnyTimeSignatureInvalid |= !IsTimeSignatureSupported(v.TimeSignature);
 						} break;
 						case GenericMember::CStr_Lyric: { /* ... */ } break;
+						case GenericMember::GameType_V:
 						case GenericMember::I8_ScrollType: { /* ... */ } break;
 						default: assert(false); break;
 						}
@@ -1559,7 +1627,7 @@ namespace PeepoDrumKit
 			{
 				if (Gui::Property::BeginTable(ImGuiTableFlags_BordersInner))
 				{
-					const cstr listTypeNames[] = { UI_Str("SELECTED_EVENTS_TEMPOS"), UI_Str("SELECTED_EVENTS_TIME_SIGNATURES"), UI_Str("EVENT_NOTES"), UI_Str("EVENT_NOTES"), UI_Str("EVENT_NOTES"), UI_Str("SELECTED_EVENTS_SCROLL_SPEEDS"), UI_Str("SELECTED_EVENTS_BAR_LINE_VISIBILITIES"), UI_Str("SELECTED_EVENTS_GO_GO_RANGES"), UI_Str("EVENT_LYRICS"), UI_Str("SELECTED_EVENTS_SCROLL_TYPES"), UI_Str("SELECTED_EVENTS_JPOS_SCROLLS"), UI_Str("SELECTED_EVENTS_SUDDEN"), UI_Str("SELECTED_EVENTS_HISPEED"), };
+					const cstr listTypeNames[] = { UI_Str("SELECTED_EVENTS_TEMPOS"), UI_Str("SELECTED_EVENTS_TIME_SIGNATURES"), UI_Str("EVENT_NOTES"), UI_Str("EVENT_NOTES"), UI_Str("EVENT_NOTES"), UI_Str("SELECTED_EVENTS_SCROLL_SPEEDS"), UI_Str("SELECTED_EVENTS_BAR_LINE_VISIBILITIES"), UI_Str("SELECTED_EVENTS_GO_GO_RANGES"), UI_Str("EVENT_LYRICS"), UI_Str("SELECTED_EVENTS_SCROLL_TYPES"), UI_Str("SELECTED_EVENTS_JPOS_SCROLLS"), UI_Str("SELECTED_EVENTS_SUDDEN"), UI_Str("SELECTED_EVENTS_HISPEED"), UI_Str("EVENT_GAME_TYPE"), };
 					static_assert(ArrayCount(listTypeNames) == EnumCount<GenericList>);
 
 					Gui::Property::Property([&]
@@ -1623,7 +1691,7 @@ namespace PeepoDrumKit
 					GenericMemberFlags outModifiedMembers = GenericMemberFlags_None;
 					for (const GenericMember member : { GenericMember::NoteType_V, GenericMember::I32_BalloonPopCount, GenericMember::Time_Offset,
 						GenericMember::Tempo_V, GenericMember::TimeSignature_V, GenericMember::F32_ScrollSpeed, GenericMember::B8_BarLineVisible,
-						GenericMember::I8_ScrollType, GenericMember::CPX_HiSpeed,
+						GenericMember::I8_ScrollType, GenericMember::CPX_HiSpeed, GenericMember::GameType_V,
 						GenericMember::F32_JPOSScroll, GenericMember::F32_JPOSScrollDuration,
 						GenericMember::Time_AppearanceOffset, GenericMember::Time_MovementOffset, GenericMember::B8_SuddenHideRoll,
 						}) {
@@ -1957,25 +2025,30 @@ namespace PeepoDrumKit
 						{
 							Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_PROP_NOTE_TYPE"), [&]
 							{
-								const cstr noteTypeNames[] = { UI_Str("NOTE_TYPE_DON"), UI_Str("NOTE_TYPE_DON_BIG"), UI_Str("NOTE_TYPE_KA"), UI_Str("NOTE_TYPE_KA_BIG"),
-									UI_Str("NOTE_TYPE_DRUMROLL"), UI_Str("NOTE_TYPE_DRUMROLL_BIG"), UI_Str("NOTE_TYPE_BALLOON"), UI_Str("NOTE_TYPE_BALLOON_EX"),
-									UI_Str("NOTE_TYPE_DON_HAND"), UI_Str("NOTE_TYPE_KA_HAND"),
-									UI_Str("NOTE_TYPE_KADON"), UI_Str("NOTE_TYPE_BOMB"), UI_Str("NOTE_TYPE_ADLIB"), UI_Str("NOTE_TYPE_FUSEROLL"),
-								};
-
-								static_assert(ArrayCount(noteTypeNames) == EnumCount<NoteType>);
-
-								const b8 isSingleNoteType = (commonEqualMemberFlags & EnumToFlag(member));
-								char previewValue[256] {}; if (!isSingleNoteType) { previewValue[0] = '('; }
-								for (i32 i = 0; i < EnumCountI32<NoteType>; i++) { if (perNoteTypeHasAtLeastOneSelected[i]) { strcat_s(previewValue, noteTypeNames[i]); strcat_s(previewValue, ", "); } }
-								for (i32 i = ArrayCountI32(previewValue) - 1; i >= 0; i--) { if (previewValue[i] == ',') { if (!isSingleNoteType) { previewValue[i++] = ')'; } previewValue[i] = '\0'; break; } }
+								std::string previewValue;
+								for (NoteType i = {}; i < NoteType::Count; IncrementEnum(i))
+								{
+									if (!perNoteTypeHasAtLeastOneSelected[EnumToIndex(i)]) continue;
+									if (!previewValue.empty()) previewValue += ", ";
+									previewValue += NoteTypeLabel(i);
+								}
 
 								Gui::SetNextItemWidth(-1.0f);
 								Gui::PushStyleColor(ImGuiCol_Text, Gui::GetColorU32(ImGuiCol_Text, (commonEqualMemberFlags & EnumToFlag(member)) ? 1.0f : 0.6f));
-								const b8 beginCombo = Gui::BeginCombo("##NoteType", previewValue, ImGuiComboFlags_None);
+								const b8 beginCombo = Gui::BeginCombo("##NoteType", previewValue.c_str(), ImGuiComboFlags_None);
 								Gui::PopStyleColor();
+								if (!beginCombo && Gui::BeginItemTooltip())
+								{
+									Gui::TextDisabled("Taiko / Bongo");
+									for (NoteType i = {}; i < NoteType::Count; IncrementEnum(i))
+										if (perNoteTypeHasAtLeastOneSelected[EnumToIndex(i)])
+											Gui::TextUnformatted(NoteTypeLabel(i));
+									Gui::EndTooltip();
+								}
 								if (beginCombo)
 								{
+									Gui::TextDisabled("Taiko / Bongo");
+									Gui::Separator();
 									for (NoteType i = {}; i < NoteType::Count; IncrementEnum(i))
 									{
 										const b8 isSelected = perNoteTypeHasAtLeastOneSelected[EnumToIndex(i)];
@@ -1985,7 +2058,7 @@ namespace PeepoDrumKit
 										isEnabled |= IsDrumrollNote(i) && isAnyDrumrollNoteSelected;
 										isEnabled |= IsBalloonNote(i) && isAnyBalloonNoteSelected;
 
-										if (Gui::Selectable(noteTypeNames[EnumToIndex(i)], isSelected, !isEnabled ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None))
+										if (Gui::Selectable(NoteTypeLabel(i).c_str(), isSelected, !isEnabled ? ImGuiSelectableFlags_Disabled : ImGuiSelectableFlags_None))
 										{
 											for (auto& selectedItem : SelectedItems)
 											{
@@ -2005,6 +2078,11 @@ namespace PeepoDrumKit
 								}
 							});
 
+							// All Bongo hits have the same size.
+							bool hasBongo = false;
+							for (const auto& item : SelectedItems)
+								if (course.GameTypeAt(item.MemberValues.BeatStart()) == TJA::GameType::Konga) { hasBongo = true; break; }
+							if (hasBongo) break;
 							Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_PROP_NOTE_TYPE_SIZE"), [&]
 							{
 								enum class NoteSizeType { Small, Big, Hand, Count };
@@ -2102,6 +2180,21 @@ namespace PeepoDrumKit
 								if (DrawInterpolationProperty(labelBuffer, widgetIn, SelectedItems, getV, setV, c))
 									valueWasChanged = true;
 							}
+						} break;
+						case GenericMember::GameType_V:
+						{
+							Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_GAME_TYPE"), [&]
+							{
+								const cstr names[] = { "Taiko", "Bongo" };
+								auto type = (commonEqualMemberFlags & EnumToFlag(member)) ? sharedValues.GameType() : TJA::GameType::Count;
+								Gui::SetNextItemWidth(-1.0f);
+								if (Gui::ComboEnum("##GameType", &type, names))
+								{
+									for (auto& item : SelectedItems)
+										item.MemberValues.GameType() = type;
+									valueWasChanged = disableChangePropertiesCommandMerge = true;
+								}
+							});
 						} break;
 						case GenericMember::I8_ScrollType:
 						{
@@ -2812,6 +2905,36 @@ namespace PeepoDrumKit
 						timeline.ExecuteConvertSelectionToEvents<GenericList::BarLineChanges>(context);
 					Gui::EndDisabled();
 
+					Gui::PopID();
+				});
+
+				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_GAME_TYPE"), [&]
+				{
+					auto& changes = course.GameTypeChanges;
+					const bool atCursor = changes.TryFindExactAtBeat(cursorBeat) != nullptr;
+					auto type = course.GameTypeAt(cursorBeat);
+					Gui::PushID(&changes);
+					Gui::BeginDisabled(disableEditingAtPlayCursor);
+					Gui::SetNextItemWidth(-1.0f);
+					const bool changed = GuiEnumLikeButtons("##GameType", &type, "Taiko", "Bongo");
+					const bool remove = atCursor && !disallowRemoveButton;
+					const bool clicked = Gui::Button(remove ? UI_WindowName("ACT_EVENT_REMOVE") : UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f });
+					if (clicked && remove)
+						context.Undo.Execute<Commands::RemoveGameType>(&course, &changes, cursorBeat);
+					else if (changed || clicked)
+					{
+						if (atCursor)
+							context.Undo.Execute<Commands::UpdateGameType>(&course, &changes, GameTypeChange{ cursorBeat, type });
+						else
+							context.Undo.Execute<Commands::AddGameType>(&course, &changes, GameTypeChange{ cursorBeat, type });
+					}
+					Gui::EndDisabled();
+
+					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
+					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::GameTypeChanges)]);
+					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
+						timeline.ExecuteConvertSelectionToEvents<GenericList::GameTypeChanges>(context);
+					Gui::EndDisabled();
 					Gui::PopID();
 				});
 

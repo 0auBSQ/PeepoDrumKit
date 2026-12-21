@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="96" viewBox="0 0 144 96">
+  <path d="M48 0H96A48 48 0 0 1 96 96H48Z" fill="#19191f"/>
+  <path d="M48 3H96A45 45 0 0 1 96 93H48Z" fill="#ffebc8"/>
+  <path d="M48 11H96A37 37 0 0 1 96 85H48Z" fill="#ffd214"/>
+  <path d="M48 36H96A12 12 0 0 1 96 60H48Z" fill="#19191f"/>
+  <path d="M48 39.5H96A8.5 8.5 0 0 1 96 56.5H48Z" fill="#fff"/>
+</svg>

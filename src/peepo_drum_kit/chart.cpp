@@ -107,6 +107,8 @@ namespace PeepoDrumKit
 		case TJA::NoteType::Bomb: return NoteType::Bomb;
 		case TJA::NoteType::KaDon: return NoteType::KaDon;
 		case TJA::NoteType::Fuse: return NoteType::Fuse;
+		case TJA::NoteType::Start_RollClap: return NoteType::RollClap;
+		case TJA::NoteType::Start_RollPa: return NoteType::RollPa;
 		default: return NoteType::Count;
 		}
 	}
@@ -128,6 +130,8 @@ namespace PeepoDrumKit
 		case NoteType::KaDon: return TJA::NoteType::KaDon;
 		case NoteType::Adlib: return TJA::NoteType::Hidden;
 		case NoteType::Fuse: return TJA::NoteType::Fuse;
+		case NoteType::RollClap: return TJA::NoteType::Start_RollClap;
+		case NoteType::RollPa: return TJA::NoteType::Start_RollPa;
 		case NoteType::Bomb: return TJA::NoteType::Bomb;
 		default: return TJA::NoteType::None;
 		}
@@ -291,6 +295,9 @@ namespace PeepoDrumKit
 
 				for (const TJA::ConvertedScrollChange& inScrollChange : inMeasure.ScrollChanges)
 					outCourse.ScrollChanges.Sorted.push_back(ScrollChange { (inMeasure.StartTime + inScrollChange.TimeWithinMeasure), inScrollChange.ScrollSpeed });
+
+				for (const auto& change : inMeasure.GameTypeChanges)
+					outCourse.GameTypeChanges.Sorted.push_back({ inMeasure.StartTime + change.TimeWithinMeasure, change.Type });
 
 				for (const TJA::ConvertedScrollType& inScrollType : inMeasure.ScrollTypes)
 					outCourse.ScrollTypes.Sorted.push_back(ScrollType{ (inMeasure.StartTime + inScrollType.TimeWithinMeasure),  static_cast<ScrollMethod>(inScrollType.Method) });
@@ -533,6 +540,12 @@ namespace PeepoDrumKit
 				TJA::ConvertedMeasure* outConvertedMeasure = tryFindMeasureForBeat(outConvertedMeasures, inScroll.BeatTime);
 				if (assert(outConvertedMeasure != nullptr); outConvertedMeasure != nullptr)
 					outConvertedMeasure->ScrollChanges.push_back(TJA::ConvertedScrollChange { (inScroll.BeatTime - outConvertedMeasure->StartTime), inScroll.ScrollSpeed });
+			}
+
+			for (const auto& change : inCourse.GameTypeChanges)
+			{
+				if (auto* measure = tryFindMeasureForBeat(outConvertedMeasures, change.BeatTime))
+					measure->GameTypeChanges.push_back({ change.BeatTime - measure->StartTime, change.Type });
 			}
 
 			for (const ScrollType& inScrollType : inCourse.ScrollTypes)

@@ -206,6 +206,8 @@ namespace TJA
 		Bomb,
 		KaDon,
 		Fuse,
+		Start_RollClap,
+		Start_RollPa,
 
 		Count
 	};
@@ -214,7 +216,7 @@ namespace TJA
 	{
 		return
 			(note == NoteType::DonBig) || (note == NoteType::KaBig) ||
-			(note == NoteType::Start_DrumrollBig) || (note == NoteType::Start_BaloonSpecial) ||
+			(note == NoteType::Start_DrumrollBig) || (note == NoteType::Start_RollClap) || (note == NoteType::Start_BaloonSpecial) ||
 			(note == NoteType::DonBigBoth) || (note == NoteType::KaBigBoth);
 	}
 
@@ -293,6 +295,8 @@ namespace TJA
 		Konga,
 		Count
 	};
+
+	constexpr cstr GameTypeName(GameType type) { return type == GameType::Konga ? "Bongo" : "Taiko"; }
 
 	struct ParsedMainMetadata
 	{
@@ -403,6 +407,7 @@ namespace TJA
 		SetSudden,
 		SetJPOSScroll,
 		ChangeHiSpeed,
+		ChangeGameType,
 
 		Count
 	};
@@ -431,6 +436,7 @@ namespace TJA
 			struct { Time AppearanceOffset, MovementOffset; b8 HideRoll; } SetSudden;
 			struct { Time Duration; f32 MovementDistance; ScrollDirection Direction; } SetScrollTransition;
 			struct { Complex Value; } ChangeHiSpeed;
+			struct { GameType Value; } ChangeGameType;
 		} Param;
 	};
 
@@ -568,6 +574,12 @@ namespace TJA
 		b8 IsGogo;
 	};
 
+	struct ConvertedGameTypeChange
+	{
+		Beat TimeWithinMeasure;
+		GameType Type;
+	};
+
 	struct ConvertedScrollType
 	{
 		Beat TimeWithinMeasure;
@@ -609,6 +621,7 @@ namespace TJA
 		std::vector<ConvertedDelayChange> DelayChanges;
 		std::vector<ConvertedScrollChange> ScrollChanges;
 		std::vector<ConvertedScrollType> ScrollTypes;
+		std::vector<ConvertedGameTypeChange> GameTypeChanges;
 		std::vector<ConvertedSudden> SuddenChanges;
 		std::vector<ConvertedJPOSScroll> JPOSScrollChanges;
 		// BUG: Can't actually change inbetween measures..?

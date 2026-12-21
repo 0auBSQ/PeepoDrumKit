@@ -187,6 +187,7 @@ X("EVENT_SCROLL_SPEED_UNIT",						"Scroll Speed Unit") \
 X("EVENT_BAR_LINE_VISIBILITY",						"Bar Line Visibility") \
 X("EVENT_GO_GO_TIME",								"Go-Go Time") \
 X("EVENT_LYRICS",									"Lyrics") \
+X("EVENT_GAME_TYPE",								"Game Type") \
 X("EVENT_SCROLL_TYPE",								"Scroll Type") \
 X("EVENT_JPOS_SCROLL",								"JPOS Scroll") \
 X("EVENT_SCROLL_DISTANCE_4_BEATS_TOOLTIP",			"Scroll distance of 4 beats when scroll speed is 1x") \
@@ -263,8 +264,8 @@ X("NOTE_TYPE_DON",									"Don") \
 X("NOTE_TYPE_DON_BIG",								"DON") \
 X("NOTE_TYPE_KA",									"Ka") \
 X("NOTE_TYPE_KA_BIG",								"KA") \
-X("NOTE_TYPE_DRUMROLL",								"Drumroll") \
-X("NOTE_TYPE_DRUMROLL_BIG",							"DRUMROLL") \
+X("NOTE_TYPE_DRUMROLL",								"Roll (Small)") \
+X("NOTE_TYPE_DRUMROLL_BIG",							"Roll (Big)") \
 X("NOTE_TYPE_BALLOON",								"Balloon") \
 X("NOTE_TYPE_BALLOON_EX",							"BALLOON") \
 X("NOTE_TYPE_DON_HAND",								"DON (Hand)") \
@@ -311,6 +312,14 @@ X("STR_EMPTY",										"") \
 X("NOTE_TYPE_KADON",								"KADON") \
 X("NOTE_TYPE_BOMB",									"Bomb") \
 X("NOTE_TYPE_ADLIB",								"Adlib") \
+X("NOTE_TYPE_BONGO_RED",							"Red (Po)") \
+X("NOTE_TYPE_BONGO_YELLOW",							"Yellow (Pa)") \
+X("NOTE_TYPE_BONGO_PINK",							"Pink (Double)") \
+X("NOTE_TYPE_BONGO_CLAP",							"Clap") \
+X("NOTE_TYPE_ROLL_PO",								"Roll (Po)") \
+X("NOTE_TYPE_ROLL_DOUBLE",							"Roll (Double)") \
+X("NOTE_TYPE_ROLL_CLAP",							"Roll (Clap)") \
+X("NOTE_TYPE_ROLL_PA",								"Roll (Pa)") \
 X("NOTE_TYPE_FUSEROLL",								"Fuseroll") \
 /* language tab (contd) */ \
 X("ACT_LANGUAGE_LOAD_FULL_CJKV_GLYPHS",				"Load Full CJKV Glyphs (slow)") \

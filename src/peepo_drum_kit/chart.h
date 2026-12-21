@@ -28,6 +28,8 @@ namespace PeepoDrumKit
 		Bomb,
 		Adlib, // from TJAP2fPC
 		Fuse,
+		RollClap,
+		RollPa,
 		// ...
 		Count
 	};
@@ -35,7 +37,9 @@ namespace PeepoDrumKit
 
 // EnumNames<> is global
 template <>
-constexpr std::string_view EnumNames<PeepoDrumKit::NoteType>[EnumCount<PeepoDrumKit::NoteType>] = { "Don", "DonBig", "Ka", "KaBig", "Drumroll", "DrumrollBig", "Balloon", "BalloonSpecial", "DonBigHand", "KaBigHand", "KaDon", "Bomb", "Adlib", "Fuse" };
+constexpr std::string_view EnumNames<TJA::GameType>[EnumCount<TJA::GameType>] = { "Taiko", "Bongo" };
+template <>
+constexpr std::string_view EnumNames<PeepoDrumKit::NoteType>[EnumCount<PeepoDrumKit::NoteType>] = { "Don", "DonBig", "Ka", "KaBig", "Drumroll", "DrumrollBig", "Balloon", "BalloonSpecial", "DonBigHand", "KaBigHand", "KaDon", "Bomb", "Adlib", "Fuse", "RollClap", "RollPa" };
 
 namespace PeepoDrumKit
 {
@@ -52,15 +56,30 @@ namespace PeepoDrumKit
 		Count
 	};
 
+	// Keep the TJA note type intact when a mode change moves across a note.
+	enum class BongoHit : u8 { None, Red, Yellow, Pink, Clap };
+	constexpr BongoHit GetBongoHit(NoteType type, TJA::GameType game)
+	{
+		if (game != TJA::GameType::Konga) return BongoHit::None;
+		switch (type)
+		{
+		case NoteType::Don: case NoteType::Drumroll: return BongoHit::Red;
+		case NoteType::Ka: case NoteType::RollPa: return BongoHit::Yellow;
+		case NoteType::DonBig: case NoteType::DonBigHand: case NoteType::KaDon: case NoteType::DrumrollBig: return BongoHit::Pink;
+		case NoteType::KaBig: case NoteType::KaBigHand: case NoteType::RollClap: return BongoHit::Clap;
+		default: return BongoHit::None;
+		}
+	}
+
 	constexpr b8 IsDonNote(NoteType v) { return (v == NoteType::Don) || (v == NoteType::DonBig) || (v == NoteType::DonBigHand); }
 	constexpr b8 IsKaNote(NoteType v) { return (v == NoteType::Ka) || (v == NoteType::KaBig) || (v == NoteType::KaBigHand); }
 	constexpr b8 IsKaDonNote(NoteType v) { return (v == NoteType::KaDon); }
 	constexpr b8 IsAdlibNote(NoteType v) { return (v == NoteType::Adlib); }
 	constexpr b8 IsBombNote(NoteType v) { return (v == NoteType::Bomb); }
 	constexpr b8 IsHandNote(NoteType v) { return (v == NoteType::DonBigHand) || (v == NoteType::KaBigHand); }
-	constexpr b8 IsBigNote(NoteType v) { return (v == NoteType::DonBig) || (v == NoteType::KaBig) || (v == NoteType::DrumrollBig) || (v == NoteType::BalloonSpecial) || (v == NoteType::KaDon) || IsHandNote(v); }
+	constexpr b8 IsBigNote(NoteType v) { return (v == NoteType::DonBig) || (v == NoteType::KaBig) || (v == NoteType::DrumrollBig) || (v == NoteType::RollClap) || (v == NoteType::BalloonSpecial) || (v == NoteType::KaDon) || IsHandNote(v); }
 	constexpr b8 IsSmallNote(NoteType v) { return !IsBigNote(v); }
-	constexpr b8 IsDrumrollNote(NoteType v) { return (v == NoteType::Drumroll) || (v == NoteType::DrumrollBig); }
+	constexpr b8 IsDrumrollNote(NoteType v) { return (v == NoteType::Drumroll) || (v == NoteType::DrumrollBig) || (v == NoteType::RollClap) || (v == NoteType::RollPa); }
 	constexpr b8 IsBalloonNote(NoteType v) { return (v == NoteType::Balloon) || (v == NoteType::BalloonSpecial) || (v == NoteType::Fuse); }
 	constexpr b8 IsLongNote(NoteType v) { return IsDrumrollNote(v) || IsBalloonNote(v); }
 	constexpr b8 IsRegularNote(NoteType v) { return !IsLongNote(v); }
@@ -76,6 +95,7 @@ namespace PeepoDrumKit
 		case NoteType::KaBig: return NoteType::Ka;
 		case NoteType::Drumroll: return NoteType::Drumroll;
 		case NoteType::DrumrollBig: return NoteType::Drumroll;
+		case NoteType::RollClap: return NoteType::RollPa;
 		case NoteType::Balloon: return NoteType::Balloon;
 		case NoteType::BalloonSpecial: return NoteType::Balloon;
 		case NoteType::DonBigHand: return NoteType::Don;
@@ -96,6 +116,7 @@ namespace PeepoDrumKit
 		case NoteType::Ka: return NoteType::KaBig;
 		case NoteType::KaBig: return NoteType::KaBig;
 		case NoteType::Drumroll: return NoteType::DrumrollBig;
+		case NoteType::RollPa: return NoteType::RollClap;
 		case NoteType::DrumrollBig: return NoteType::DrumrollBig;
 		case NoteType::Balloon: return NoteType::BalloonSpecial;
 		case NoteType::BalloonSpecial: return NoteType::BalloonSpecial;
@@ -125,6 +146,19 @@ namespace PeepoDrumKit
 	constexpr NoteType ToSmallNoteIf(NoteType v, b8 condition) { return condition ? ToSmallNote(v) : v; }
 	constexpr NoteType ToBigNoteIf(NoteType v, b8 condition) { return condition ? ToBigNote(v) : v; }
 	constexpr NoteType ToHandNoteIf(NoteType v, b8 condition) { return condition ? ToHandNote(v) : v; }
+
+	constexpr NoteType RollHitType(NoteType roll, TJA::GameType game, i32 hitIndex)
+	{
+		if (game == TJA::GameType::Taiko)
+			return ToBigNoteIf(NoteType::Don, IsBigNote(roll));
+		if (roll == NoteType::RollClap) return NoteType::KaBig;
+		if (roll == NoteType::RollPa) return NoteType::Ka;
+		// OpenTaiko accepts either hand on pink rolls and balloons. Alternate for autoplay.
+		if (roll == NoteType::DrumrollBig || IsBalloonNote(roll))
+			return (hitIndex % 2 == 0) ? NoteType::Ka : NoteType::Don;
+		return NoteType::Don;
+	}
+
 	constexpr NoteType FlipNote(NoteType v)
 	{
 		switch (v)
@@ -341,6 +375,15 @@ namespace PeepoDrumKit
 		return px720pScrollDistanceView4Beats[index];
 	}
 
+	struct GameTypeChange
+	{
+		Beat BeatTime;
+		TJA::GameType Type;
+		b8 IsSelected;
+	};
+	template <> constexpr std::string_view DisplayNameOfChartEvent<GameTypeChange> = "Game Type";
+	template <> constexpr GameTypeChange FallbackEvent<GameTypeChange> = { Beat::Zero(), TJA::GameType::Taiko };
+
 	struct ScrollType
 	{
 		Beat BeatTime;
@@ -471,6 +514,7 @@ namespace PeepoDrumKit
 		SortedLyricsList Lyrics;
 
 		SortedScrollTypesList ScrollTypes;
+		BeatSortedList<GameTypeChange> GameTypeChanges;
 		SortedSuddenChangesList SuddenChanges;
 		SortedJPOSScrollChangesList JPOSScrollChanges;
 
@@ -485,6 +529,12 @@ namespace PeepoDrumKit
 
 		inline auto& GetNotes(BranchType branch) { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
 		inline auto& GetNotes(BranchType branch) const { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
+
+		TJA::GameType GameTypeAt(Beat beat) const
+		{
+			const auto* change = GameTypeChanges.TryFindLastAtBeat(beat);
+			return change ? change->Type : FallbackEvent<GameTypeChange>.Type;
+		}
 
 		void RecalculateNoteStates()
 		{
@@ -641,6 +691,7 @@ namespace PeepoDrumKit
 		JPOSScroll,
 		Sudden,
 		HiSpeedChanges,
+		GameTypeChanges,
 		Count
 	};
 
@@ -664,6 +715,7 @@ namespace PeepoDrumKit
 		Time_MovementOffset,
 		B8_SuddenHideRoll,
 		CPX_HiSpeed,
+		GameType_V,
 		Count
 	};
 
@@ -690,7 +742,8 @@ namespace PeepoDrumKit
 		GenericMemberFlags_MovementOffset = EnumToFlag(GenericMember::Time_MovementOffset),
 		GenericMemberFlags_SuddenHideRoll = EnumToFlag(GenericMember::B8_SuddenHideRoll),
 		GenericMemberFlags_HiSpeed = EnumToFlag(GenericMember::CPX_HiSpeed),
-		GenericMemberFlags_All = 0b111111111111111111,
+		GenericMemberFlags_GameType = EnumToFlag(GenericMember::GameType_V),
+		GenericMemberFlags_All = EnumToFlag(GenericMember::Count) - 1,
 	};
 
 	static_assert(GenericMemberFlags_All & (1u << (static_cast<u32>(GenericMember::Count) - 1)));
@@ -699,9 +752,9 @@ namespace PeepoDrumKit
 
 // EnumNames<> is global
 template <>
-constexpr std::string_view EnumNames<PeepoDrumKit::GenericList>[EnumCount<PeepoDrumKit::GenericList>] = { "TempoChanges", "SignatureChanges", "Notes_Normal", "Notes_Expert", "Notes_Master", "ScrollChanges", "BarLineChanges", "GoGoRanges", "Lyrics", "ScrollType", "JPOSScroll", "Sudden", "HiSpeedChanges" };
+constexpr std::string_view EnumNames<PeepoDrumKit::GenericList>[EnumCount<PeepoDrumKit::GenericList>] = { "TempoChanges", "SignatureChanges", "Notes_Normal", "Notes_Expert", "Notes_Master", "ScrollChanges", "BarLineChanges", "GoGoRanges", "Lyrics", "ScrollType", "JPOSScroll", "Sudden", "HiSpeedChanges", "GameTypeChanges" };
 template <>
-constexpr std::string_view EnumNames<PeepoDrumKit::GenericMember>[EnumCount<PeepoDrumKit::GenericMember>] = {"IsSelected", "BarLineVisible", "BalloonPopCount", "ScrollSpeed", "BeatStart", "BeatDuration", "TimeOffset", "NoteType", "Tempo", "TimeSignature", "Lyric", "ScrollType", "JPOSScrollMove", "JPOSScrollDuration", "SuddenAppearanceOffset", "SuddenMovementOffset", "SuddenHideRoll", "HiSpeed" };
+constexpr std::string_view EnumNames<PeepoDrumKit::GenericMember>[EnumCount<PeepoDrumKit::GenericMember>] = {"IsSelected", "BarLineVisible", "BalloonPopCount", "ScrollSpeed", "BeatStart", "BeatDuration", "TimeOffset", "NoteType", "Tempo", "TimeSignature", "Lyric", "ScrollType", "JPOSScrollMove", "JPOSScrollDuration", "SuddenAppearanceOffset", "SuddenMovementOffset", "SuddenHideRoll", "HiSpeed", "GameType" };
 
 namespace PeepoDrumKit
 {
@@ -726,6 +779,7 @@ namespace PeepoDrumKit
 		Beat Beat;
 		Time Time;
 		NoteType NoteType;
+		TJA::GameType GameType;
 		Tempo Tempo;
 		TimeSignature TimeSignature;
 		cstr CStr;
@@ -756,6 +810,7 @@ namespace PeepoDrumKit
 		else if constexpr (Member == GenericMember::Tempo_V) return (std::forward<GenericMemberUnionT>(values).Tempo);
 		else if constexpr (Member == GenericMember::TimeSignature_V) return (std::forward<GenericMemberUnionT>(values).TimeSignature);
 		else if constexpr (Member == GenericMember::CStr_Lyric) return (std::forward<GenericMemberUnionT>(values).CStr);
+		else if constexpr (Member == GenericMember::GameType_V) return (std::forward<GenericMemberUnionT>(values).GameType);
 		else if constexpr (Member == GenericMember::I8_ScrollType) return (std::forward<GenericMemberUnionT>(values).I16);
 		else if constexpr (Member == GenericMember::F32_JPOSScroll) return (std::forward<GenericMemberUnionT>(values).CPX);
 		else if constexpr (Member == GenericMember::F32_JPOSScrollDuration) return (std::forward<GenericMemberUnionT>(values).F32);
@@ -794,6 +849,7 @@ namespace PeepoDrumKit
 		constexpr auto& Tempo() { return get<GenericMember::Tempo_V>(*this); }
 		constexpr auto& TimeSignature() { return get<GenericMember::TimeSignature_V>(*this); }
 		constexpr auto& Lyric() { return get<GenericMember::CStr_Lyric>(*this); }
+		constexpr auto& GameType() { return get<GenericMember::GameType_V>(*this); }
 		constexpr auto& ScrollType() { return get<GenericMember::I8_ScrollType>(*this); }
 		constexpr auto& JPOSScrollMove() { return get<GenericMember::F32_JPOSScroll>(*this); }
 		constexpr auto& JPOSScrollDuration() { return get<GenericMember::F32_JPOSScrollDuration>(*this); }
@@ -812,6 +868,7 @@ namespace PeepoDrumKit
 		constexpr const auto& Tempo() const { return get<GenericMember::Tempo_V>(*this); }
 		constexpr const auto& TimeSignature() const { return get<GenericMember::TimeSignature_V>(*this); }
 		constexpr const auto& Lyric() const { return get<GenericMember::CStr_Lyric>(*this); }
+		constexpr const auto& GameType() const { return get<GenericMember::GameType_V>(*this); }
 		constexpr const auto& ScrollType() const { return get<GenericMember::I8_ScrollType>(*this); }
 		constexpr const auto& JPOSScrollMove() const { return get<GenericMember::F32_JPOSScroll>(*this); }
 		constexpr const auto& JPOSScrollDuration() const { return get<GenericMember::F32_JPOSScrollDuration>(*this); }
@@ -881,6 +938,14 @@ namespace PeepoDrumKit
 		if constexpr (Member == GenericMember::B8_IsSelected) return (std::forward<LyricChangeT>(event).IsSelected);
 		else if constexpr (Member == GenericMember::Beat_Start) return (std::forward<LyricChangeT>(event).BeatTime);
 		else if constexpr (Member == GenericMember::CStr_Lyric) return (std::forward<LyricChangeT>(event).Lyric);
+	}
+
+	template <GenericMember Member, typename T, expect_type_t<T, GameTypeChange> = true>
+	constexpr decltype(auto) get(T&& event)
+	{
+		if constexpr (Member == GenericMember::B8_IsSelected) return (std::forward<T>(event).IsSelected);
+		else if constexpr (Member == GenericMember::GameType_V) return (std::forward<T>(event).Type);
+		else if constexpr (Member == GenericMember::Beat_Start) return (std::forward<T>(event).BeatTime);
 	}
 
 	template <GenericMember Member, typename ScrollTypeT, expect_type_t<ScrollTypeT, ScrollType> = true>
@@ -981,6 +1046,7 @@ namespace PeepoDrumKit
 		X(GenericMember::Time_MovementOffset)
 		X(GenericMember::B8_SuddenHideRoll)
 		X(GenericMember::CPX_HiSpeed)
+		X(GenericMember::GameType_V)
 #undef X
 		default: assert(false); return keep_or_static_cast<TRet>(vError);
 		}
@@ -1128,6 +1194,7 @@ namespace PeepoDrumKit
 			BarLineChange BarLine;
 			GoGoRange GoGo;
 			ScrollType ScrollType;
+			GameTypeChange GameType;
 			JPOSScrollChange JPOSScroll;
 			SuddenChange Sudden;
 			HiSpeedChange HiSpeed;
@@ -1194,6 +1261,7 @@ namespace PeepoDrumKit
 		else if constexpr (List == GenericList::ScrollType) return (std::forward<ChartCourseT>(course).ScrollTypes);
 		else if constexpr (List == GenericList::JPOSScroll) return (std::forward<ChartCourseT>(course).JPOSScrollChanges);
 		else if constexpr (List == GenericList::Sudden) return (std::forward<ChartCourseT>(course).SuddenChanges);
+		else if constexpr (List == GenericList::GameTypeChanges) return (std::forward<ChartCourseT>(course).GameTypeChanges);
 		else if constexpr (List == GenericList::HiSpeedChanges) return (std::forward<ChartCourseT>(course).TempoMap.HiSpeed);
 		else static_assert(false, "unhandled or invalid GenericList value");
 	}
@@ -1216,6 +1284,7 @@ namespace PeepoDrumKit
 		else if constexpr (List == GenericList::ScrollType) return (std::forward<GenericListStructT>(inValue).POD.ScrollType);
 		else if constexpr (List == GenericList::JPOSScroll) return (std::forward<GenericListStructT>(inValue).POD.JPOSScroll);
 		else if constexpr (List == GenericList::Sudden) return (std::forward<GenericListStructT>(inValue).POD.Sudden);
+		else if constexpr (List == GenericList::GameTypeChanges) return (std::forward<GenericListStructT>(inValue).POD.GameType);
 		else if constexpr (List == GenericList::HiSpeedChanges) return (std::forward<GenericListStructT>(inValue).POD.HiSpeed);
 		else static_assert(false, "unhandled or invalid GenericList value");
 	}
@@ -1285,6 +1354,7 @@ namespace PeepoDrumKit
 		X(GenericList::JPOSScroll)
 		X(GenericList::Sudden)
 		X(GenericList::HiSpeedChanges)
+		X(GenericList::GameTypeChanges)
 #undef X
 		default: assert(false); return keep_or_static_cast<TRet>(vError);
 		}
@@ -1325,7 +1395,7 @@ namespace PeepoDrumKit
 	constexpr b8 ListHasDurations(GenericList list) { return IsNotesList(list) || (list == GenericList::GoGoRanges); }
 	constexpr b8 ListIsStartAfterLastEndRequired(GenericList list) { return IsNotesList(list); }
 	constexpr b8 ListIsItemEndBounded(GenericList list) { return IsNotesList(list) || (list == GenericList::GoGoRanges) || (list == GenericList::JPOSScroll); }
-	constexpr b8 ListHasNoteStaticEffects(GenericList list) { return (list == GenericList::TempoChanges) || (list == GenericList::ScrollChanges) || (list == GenericList::ScrollType) || (list == GenericList::Sudden) || (list == GenericList::HiSpeedChanges); }
+	constexpr b8 ListHasNoteStaticEffects(GenericList list) { return (list == GenericList::TempoChanges) || (list == GenericList::ScrollChanges) || (list == GenericList::ScrollType) || (list == GenericList::Sudden) || (list == GenericList::HiSpeedChanges) || (list == GenericList::GameTypeChanges); }
 	constexpr b8 ListHasBarlineStaticEffects(GenericList list) { return ListHasNoteStaticEffects(list) || (list == GenericList::BarLineChanges); }
 
 	constexpr size_t GetGenericMember_RawByteSize(GenericMember member)

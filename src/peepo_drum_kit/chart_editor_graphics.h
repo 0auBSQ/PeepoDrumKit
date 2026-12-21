@@ -4,6 +4,9 @@
 
 namespace PeepoDrumKit
 {
+	enum class BongoHit : u8;
+	u32 BongoHitColor(BongoHit hit);
+
 	enum class SprGroup : u8
 	{
 		Timeline,
@@ -78,8 +81,19 @@ namespace PeepoDrumKit
 		Game_Font_Numerical,
 		Game_Font_Combo,
 
+		Timeline_Bongo_Po, Game_Bongo_Po,
+		Timeline_Bongo_Pa, Game_Bongo_Pa,
+		Timeline_Bongo_Double, Game_Bongo_Double,
+		Timeline_Bongo_Clap, Game_Bongo_Clap,
+		Timeline_Bongo_RollPoLong, Game_Bongo_RollPoLong,
+		Timeline_Bongo_RollDoubleLong, Game_Bongo_RollDoubleLong,
+		Timeline_Bongo_RollPaLong, Game_Bongo_RollPaLong,
+		Timeline_Bongo_RollClapLong, Game_Bongo_RollClapLong,
+
 		Count
 	};
+
+	SprID BongoNoteSprite(SprGroup group, BongoHit hit, b8 body = false);
 
 	constexpr cstr SupportedSpriteFileFormatExtensions[] = { ".svg", ".png", ".jpg", ".jpeg" };
 	struct SprTypeDesc { SprID Spr; SprGroup Group; cstr FilePath; f32 BaseScale; };
@@ -148,6 +162,20 @@ namespace PeepoDrumKit
 		// TODO: ...
 		{ SprID::Game_Font_Numerical,				SprGroup::Game, u8"assets/graphics/game_font_numerical" },
 		{ SprID::Game_Font_Combo,					SprGroup::Game, u8"assets/graphics/game_combo_numerical", 1.5f }, // maximum GameComboDisplay scale
+
+		// The same source art is rasterized independently at each view's scale.
+#define BONGO_SPRITE(name, file) \
+		{ SprID::Timeline_Bongo_##name, SprGroup::Timeline, u8"assets/graphics/bongo_note_" file, 32.0f / 96.0f }, \
+		{ SprID::Game_Bongo_##name, SprGroup::Game, u8"assets/graphics/bongo_note_" file, 105.0f / 96.0f },
+		BONGO_SPRITE(Po, "po")
+		BONGO_SPRITE(Pa, "pa")
+		BONGO_SPRITE(Double, "double")
+		BONGO_SPRITE(Clap, "clap")
+		BONGO_SPRITE(RollPoLong, "roll_po_long")
+		BONGO_SPRITE(RollDoubleLong, "roll_double_long")
+		BONGO_SPRITE(RollPaLong, "roll_pa_long")
+		BONGO_SPRITE(RollClapLong, "roll_clap_long")
+#undef BONGO_SPRITE
 	};
 
 	constexpr SprGroup GetSprGroup(SprID spr) { return (spr < SprID::Count) ? SprDescTable[EnumToIndex(spr)].Group : SprGroup::Count; }

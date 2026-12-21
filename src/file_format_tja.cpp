@@ -410,6 +410,8 @@ namespace TJA
 			case 'D': *out = NoteType::Fuse; return true;
 			case 'F': *out = NoteType::Hidden; return true;
 			case 'G': *out = NoteType::KaDon; return true;
+			case 'H': *out = NoteType::Start_RollClap; return true;
+			case 'I': *out = NoteType::Start_RollPa; return true;
 			default: return false;
 			}
 		};
@@ -1062,8 +1064,17 @@ namespace TJA
 							outErrors.Push(lineIndex, "Invalid hispeed factor '%.*s'", FmtStrViewArgs(in));
 						pushChartCommand(ParsedChartCommandType::ChangeHiSpeed).Param.ChangeHiSpeed.Value = cachedHiSpeed;
 					} break;
-					case Key::Chart_BARLINE:
 					case Key::Chart_GAMETYPE:
+					{
+						if (GameType type; tryParseGameType(in, &type))
+						{
+							pushChartCommand(ParsedChartCommandType::ChangeGameType).Param.ChangeGameType.Value = type;
+							break;
+						}
+						outErrors.Push(lineIndex, "Unknown game type '%.*s'", FmtStrViewArgs(in));
+						[[fallthrough]]; // Preserve unrecognized commands verbatim.
+					}
+					case Key::Chart_BARLINE:
 					case Key::Chart_Unknown:
 					{
 						if (token.Key == Key::Chart_Unknown)
@@ -1205,6 +1216,8 @@ namespace TJA
 			case NoteType::Fuse: return 'D';
 			case NoteType::Hidden: return 'F';
 			case NoteType::KaDon: return 'G';
+			case NoteType::Start_RollClap: return 'H';
+			case NoteType::Start_RollPa: return 'I';
 			default: return ' ';
 			}
 		};
@@ -1536,6 +1549,9 @@ namespace TJA
 				{
 					appendCommandLine(out, Key::Chart_JPOSSCROLL, ASCII::ToString(command.Param.ChangeJPOSScroll.Duration.ToSec_F32()) + " " + ASCII::ToString(command.Param.ChangeJPOSScroll.Move) + " 1");
 				} break;
+				case ParsedChartCommandType::ChangeGameType:
+					appendCommandLine(out, Key::Chart_GAMETYPE, GameTypeName(command.Param.ChangeGameType.Value));
+					break;
 				case ParsedChartCommandType::ChangeHiSpeed:
 				{
 					appendCommandLine(out, Key::Chart_HISPEED, ASCII::ToString(command.Param.ChangeHiSpeed.Value));
@@ -1600,6 +1616,13 @@ namespace TJA
 				ParsedChartCommand& tempCommand = tempBuffer.emplace_back(TempCommand { tempoChange.TimeWithinMeasure }).ParsedCommand;
 				tempCommand.Type = ParsedChartCommandType::ChangeTempo;
 				tempCommand.Param.ChangeTempo.Value = tempoChange.Tempo;
+			}
+
+			for (const auto& change : inMeasure.GameTypeChanges)
+			{
+				auto& command = tempBuffer.emplace_back(TempCommand{ change.TimeWithinMeasure }).ParsedCommand;
+				command.Type = ParsedChartCommandType::ChangeGameType;
+				command.Param.ChangeGameType.Value = change.Type;
 			}
 
 			for (const ConvertedHiSpeedChange& hiSpeedChange : inMeasure.HiSpeedChanges)
@@ -1897,6 +1920,10 @@ namespace TJA
 						command.Param.SetSudden.MovementOffset,
 						command.Param.SetSudden.HideRoll,
 						});
+				}
+				else if (command.Type == ParsedChartCommandType::ChangeGameType)
+				{
+					currentMeasure->GameTypeChanges.push_back({ currentTimeWithinMeasure, command.Param.ChangeGameType.Value });
 				}
 				else if (command.Type == ParsedChartCommandType::ChangeHiSpeed)
 				{

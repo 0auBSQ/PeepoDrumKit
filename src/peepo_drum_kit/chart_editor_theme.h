@@ -171,6 +171,8 @@ namespace PeepoDrumKit
 		&NoteColorBlack,	// Bomb
 		&NoteColorWhite,	// Adlib
 		&NoteColorPurple,	// Fuse
+		&NoteColorYellow,	// RollClap
+		&NoteColorYellow,	// RollPa
 	};
 	static_assert(ArrayCount(NoteTypeToColorMap) == EnumCount<NoteType>);
 

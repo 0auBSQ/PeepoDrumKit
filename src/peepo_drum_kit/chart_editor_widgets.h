@@ -43,6 +43,8 @@ namespace PeepoDrumKit
 		static constexpr Tempo CalculateTempo(i32 tapCount, Time elapsed) { return Tempo((tapCount <= 0) ? 0.0f : static_cast<f32>(60.0 * tapCount / elapsed.ToSec())); }
 	};
 
+	std::string NoteTypeLabel(NoteType type);
+
 	struct ChartHelpWindow
 	{
 		void DrawGui(ChartContext& context);

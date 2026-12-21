@@ -342,6 +342,10 @@ namespace PeepoDrumKit
 		using RemoveJPOSScroll = RemoveSingleChartEvent<JPOSScrollChange>;
 		using UpdateJPOSScroll = UpdateSingleChartEvent<JPOSScrollChange>;
 
+		using AddGameType = AddSingleChartEvent<GameTypeChange>;
+		using RemoveGameType = RemoveSingleChartEvent<GameTypeChange>;
+		using UpdateGameType = UpdateSingleChartEvent<GameTypeChange>;
+
 		using AddScrollType = AddSingleChartEvent<ScrollType>;
 		using RemoveScrollType = RemoveSingleChartEvent<ScrollType>;
 		using UpdateScrollType = UpdateSingleChartEvent<ScrollType>;
