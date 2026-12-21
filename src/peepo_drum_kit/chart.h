@@ -674,8 +674,12 @@ namespace PeepoDrumKit
 	using DebugCompareChartsOnMessageFunc = std::function<void(std::string_view message, b8 isError)>;
 	void DebugCompareCharts(const ChartProject& chartA, const ChartProject& chartB, DebugCompareChartsOnMessageFunc onMessageFunc);
 
+	struct ErrorBeatCourse : TJA::ErrorBeat {
+		ptrdiff_t IdxCourse = -1;
+	};
+
 	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out);
-	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr);
+	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, ErrorBeatCourse* error = nullptr, std::vector<ErrorBeatCourse>* warnings = nullptr);
 }
 
 namespace PeepoDrumKit

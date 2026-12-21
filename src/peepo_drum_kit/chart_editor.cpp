@@ -1435,8 +1435,8 @@ namespace PeepoDrumKit
 			return false;
 
 		TJA::ParsedTJA tja;
-		ExportError.clear();
-		ExportWarnings.clear();
+		ExportError = {};
+		ExportWarnings = {};
 		if (!ConvertChartProjectToTJA(Chart, tja, true, &ExportError, &ExportWarnings))
 			return false;
 
@@ -1482,24 +1482,57 @@ namespace PeepoDrumKit
 		if (filePath.empty())
 			filePath = context.ChartFilePath;
 
-		if (!context.TrySaveChartToFile(filePath, createBackupOfOriginalTJABeforeOverwriteSave))
-		{
-			const std::string message = "Could not save the chart to\n\"" + std::string(filePath) +
-				"\"\n\n" + (context.ExportError.empty() ? "Check the destination and its permissions, or use Save As to choose another location." : context.ExportError) + "\nYour edits are still open.";
-			Shell::ShowMessageBox(message, "Peepo Drum Kit - Save failed",
-				Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Error, ApplicationHost::GlobalState.NativeWindowHandle);
-			return false;
-		}
-		if (!context.ExportWarnings.empty()) {
-			std::string message = "Saved the chart to\n\"" + std::string(filePath) + "\" with the following warnings:\n\n";
-			for (const auto& warn : context.ExportWarnings)
-				message += warn + '\n';
+		b8 success = context.TrySaveChartToFile(filePath, createBackupOfOriginalTJABeforeOverwriteSave);
+
+		std::string title, message;
+		Shell::MessageBoxIcon icon = {};
+
+		ptrdiff_t idxJumpCourse = -1;
+		Beat jumpBeat = Beat::OpenEnd();
+		if (!success) {
+			const auto& error = context.ExportError;
+			idxJumpCourse = error.IdxCourse;
+			jumpBeat = error.Beat;
+			icon = Shell::MessageBoxIcon::Error;
+			title = "Peepo Drum Kit - Save failed";
+			message = "Could not save the chart to\n\"" + std::string(filePath) + "\"\n\n"
+				+ (context.ExportError.Message.empty() ? "Check the destination and its permissions, or use Save As to choose another location."
+					: context.ExportError.Message)
+				+ "\nYour edits are still open.";
+		} else if (!context.ExportWarnings.empty()) {
+			icon = Shell::MessageBoxIcon::Warning;
+			title = "Peepo Drum Kit - Saved with warnings";
+			message = "Saved the chart to\n\"" + std::string(filePath) + "\" with the following warnings:\n\n";
+			for (const auto& warn : context.ExportWarnings) {
+				message += warn.Message + '\n';
+				if (jumpBeat.IsOpenEnd() && !warn.Beat.IsOpenEnd()) {
+					idxJumpCourse = warn.IdxCourse;
+					jumpBeat = warn.Beat;
+				}
+				else if (idxJumpCourse < 0 && jumpBeat.IsOpenEnd() && warn.IdxCourse >= 0) {
+					idxJumpCourse = warn.IdxCourse;
+				}
+			}
 			message += "\nYour edits have been saved.";
-			Shell::ShowMessageBox(message, "Peepo Drum Kit - Saved with warnings",
-				Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Warning, ApplicationHost::GlobalState.NativeWindowHandle);
 		}
-		createBackupOfOriginalTJABeforeOverwriteSave = false;
-		return true;
+		if (!title.empty()) {
+			const b8 canJump = !jumpBeat.IsOpenEnd();
+			if (canJump)
+				message = message + "\nDo you want to jump to the first " + (success ? "warning" : "error") + " source?";
+
+			auto res = Shell::ShowMessageBox(message, title,
+				canJump ? Shell::MessageBoxButtons::YesNo : Shell::MessageBoxButtons::OK,
+				icon, ApplicationHost::GlobalState.NativeWindowHandle);
+			if (canJump && res == Shell::MessageBoxResult::Yes) {
+				if (idxJumpCourse >= 0 && idxJumpCourse < context.Chart.Courses.size())
+					context.SetSelectedChart(context.Chart.Courses[idxJumpCourse].get(), BranchType::Normal);
+				context.SetCursorBeat(jumpBeat);
+				timeline.ScrollToCursor(context);
+			}
+		}
+		if (success)
+			createBackupOfOriginalTJABeforeOverwriteSave = false;
+		return success;
 	}
 
 	b8 ChartEditor::OpenChartSaveAsDialog(ChartContext& context)

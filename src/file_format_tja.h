@@ -653,7 +653,12 @@ namespace TJA
 		std::vector<ConvertedGoGoRange> GoGoRanges;
 	};
 
-	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands, std::string* error = nullptr, std::vector<std::string>* warnings = nullptr);
+	struct ErrorBeat {
+		std::string Message;
+		Beat Beat = Beat::OpenEnd();
+	};
+
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands, ErrorBeat* error = nullptr, std::vector<ErrorBeat>* warnings = nullptr);
 
 	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse);
 }

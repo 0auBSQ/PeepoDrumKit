@@ -84,8 +84,8 @@ namespace PeepoDrumKit
 		Time GetUsedDurationFast(const ChartCourse& course) const { return Chart.GetUsedDurationFast(course); }
 
 		void ResetChartsCompared() { ChartsCompared = { { ChartSelectedCourse, { ChartSelectedBranch } } }; CompareMode = false; }
-		std::string ExportError;
-		std::vector<std::string> ExportWarnings;
+		ErrorBeatCourse ExportError;
+		std::vector<ErrorBeatCourse> ExportWarnings;
 		b8 TrySaveChartToFile(std::string_view filePath, b8 createBackup);
 
 		void ReplaceChart(ChartProject&& chart, std::string filePath)

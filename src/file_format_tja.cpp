@@ -1595,7 +1595,7 @@ namespace TJA
 		}
 	}
 
-	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, std::string* error, std::vector<std::string>* warnings)
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, ErrorBeat* error, std::vector<ErrorBeat>* warnings)
 	{
 		struct TempCommand { Beat TimeWithinMeasure; ParsedChartCommand ParsedCommand; size_t Order = SIZE_MAX; };
 		std::vector<TempCommand> tempBuffer;
@@ -1708,9 +1708,9 @@ namespace TJA
 				command.Param.MeasureNotes.Notes.push_back(note.Type);
 			}
 
-			auto fail = [&](std::string reason)
+			auto fail = [&](std::string reason, Beat at)
 			{
-				if (error) *error = "bar " + std::to_string(&inMeasure - inMeasures.data() + 1) + " " + reason;
+				if (error) *error = { "bar " + std::to_string(&inMeasure - inMeasures.data() + 1) + " " + reason, at };
 				return false;
 			};
 
@@ -1739,21 +1739,21 @@ namespace TJA
 			});
 
 			const Beat length = abs(inMeasure.TimeSignature.GetDurationPerBar());
-			std::vector<Beat> positions;
+			std::vector<Beat> positions; // ratio of measure, not ratio of beat
 			positions.reserve(tempBuffer.size());
 			bool needsSlots = false;
 			for (const auto& entry : tempBuffer)
 			{
 				const Beat at = entry.TimeWithinMeasure;
 				if (at < Beat::Zero() || at >= length || (inMeasure.EndOnly && at != Beat::Zero()))
-					return fail("contains an event outside its measure.");
+					return fail("contains an event outside its measure.", inMeasure.StartTime + at);
 				needsSlots |= at != Beat::Zero() || entry.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
 				positions.push_back(at.Ratio(length));
 			}
 			std::string exact;
 			size_t slots = RequiredSlots(positions, exact);
 			if (!slots)
-				return fail("needs " + exact + " slots, which cannot fit in a TJA text buffer.");
+				return fail("needs " + exact + " slots, which cannot fit in a TJA text buffer.", inMeasure.StartTime);
 			const size_t source = inMeasure.Layout.Slots;
 			if (!inMeasure.EndOnly && source && source % slots == 0)
 				slots = source;
@@ -1775,7 +1775,8 @@ namespace TJA
 			{
 				const auto& p = positions[i];
 				const size_t slot = static_cast<size_t>(p.Numerator()) * (slots / static_cast<size_t>(p.Denominator()));
-				if (slot < written) return fail("has overlapping notes or roll ends. Separate the notes before saving.");
+				if (slot < written)
+					return fail("has overlapping notes or roll ends. Separate the notes before saving.", inMeasure.StartTime + tempBuffer[i].TimeWithinMeasure);
 				append(slot - written, NoteType::None);
 				auto& command = tempBuffer[i].ParsedCommand;
 				if (command.Type == ParsedChartCommandType::MeasureNotes) append(1, command.Param.MeasureNotes.Notes.front());

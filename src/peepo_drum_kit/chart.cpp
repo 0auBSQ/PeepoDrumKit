@@ -341,7 +341,7 @@ namespace PeepoDrumKit
 		return true;
 	}
 
-	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment, std::string* error, std::vector<std::string>* warnings)
+	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment, ErrorBeatCourse* error, std::vector<ErrorBeatCourse>* warnings)
 	{
 		static constexpr cstr FallbackTJAChartTitle = "Untitled Chart";
 		out.Metadata.TITLE = !in.ChartTitle.empty() ? in.ChartTitle : FallbackTJAChartTitle;
@@ -411,14 +411,14 @@ namespace PeepoDrumKit
 			const CourseBeatRange range = in.GetUsedBeatRange(inCourse);
 			std::vector<TJA::ConvertedMeasure> outConvertedMeasures;
 
-			bool beforeStart = false;
+			Beat beatBeforeStart = Beat::Zero();
 			ApplyForEachGenericList([&](GenericList, const auto& items)
 			{
-				if (!items.empty() && GetBeat(items[0]) < Beat::Zero()) beforeStart = true;
+				if (!items.empty() && GetBeat(items[0]) < Beat::Zero()) beatBeforeStart = GetBeat(items[0]);
 			}, inCourse);
-			if (beforeStart)
+			if (beatBeforeStart < Beat::Zero())
 			{
-				if (error) *error = "Course " + std::to_string(out.Courses.size()) + " has an event before beat zero.";
+				if (error) *error = { "Course " + std::to_string(out.Courses.size()) + " has an event before beat zero.", beatBeforeStart, &inCourseIt - &in.Courses[0] };
 				return false;
 			}
 			Beat lastNoteEnd = Beat::Zero();
@@ -427,7 +427,7 @@ namespace PeepoDrumKit
 			{
 				if (!IsTimeSignatureSupported(change.Signature))
 				{
-					if (error) *error = "Invalid time signature at beat " + change.Beat.ToString() + ".";
+					if (error) *error = { "Invalid time signature at beat " + change.Beat.ToString() + ".", change.Beat, &inCourseIt - &in.Courses[0] };
 					return false;
 				}
 			}
@@ -474,14 +474,19 @@ namespace PeepoDrumKit
 			for (const auto& change : inCourse.TempoMap.Signature)
 			{
 				auto* outConvertedMeasure = tryFindMeasureForBeat(outConvertedMeasures, change.Beat);
-				if (assert(outConvertedMeasure != nullptr); outConvertedMeasure == nullptr)
+				if (assert(outConvertedMeasure != nullptr); outConvertedMeasure == nullptr) {
+					if (error) *error = { "Cannot find the containing measure for beat " + change.Beat.ToString() + ".", change.Beat, &inCourseIt - &in.Courses[0] };
 					return false;
+				}
 				if (outConvertedMeasure->StartTime != change.Beat)
 				{
 					if (warnings) {
-						warnings->push_back(
+						warnings->push_back(ErrorBeatCourse{
 							"Course " + std::to_string(out.Courses.size()) + " has a time signature at beat " +
-							change.Beat.ToString() + ", which behavior differ by simulators. Move it to a bar boundary to ensure consistent behaviors.");
+							change.Beat.ToString() + ", which behavior differ by simulators. Move it to a bar boundary to ensure consistent behaviors.",
+							change.Beat,
+							&inCourseIt - &in.Courses[0],
+						});
 					}
 				}
 				if (!(change.Beat == Beat::Zero() && !hasInitialCommand(inCourse, TJA::ParsedChartCommandType::ChangeTimeSignature) && &change == &inCourse.TempoMap.Signature[0] && change.Signature == FallbackTimeSignature))
@@ -501,7 +506,10 @@ namespace PeepoDrumKit
 			for (const auto& [beat, command] : inCourse.ExtraCommands)
 			{
 				auto* measure = tryFindMeasureForBeat(outConvertedMeasures, beat);
-				if (!measure) return false;
+				if (!measure) {
+					if (error) *error = { "Cannot find containing measure for beat " + beat.ToString() + ".", beat, &inCourseIt - &in.Courses[0] };
+					return false;
+				}
 				measure->ExtraCommands.emplace_back(beat - measure->StartTime, command);
 			}
 			auto extra = inCourse.ExtraCommands.begin();
@@ -603,9 +611,19 @@ namespace PeepoDrumKit
 					outConvertedMeasureEnd->GoGoChanges.push_back(TJA::ConvertedGoGoChange{ (endTime - outConvertedMeasureEnd->StartTime), false });
 			}
 
-			if (!TJA::ConvertConvertedMeasuresToParsedCommands(outConvertedMeasures, outCourse.ChartCommands, error, warnings))
+			std::vector<TJA::ErrorBeat> warnings_course = {};
+			if (!TJA::ConvertConvertedMeasuresToParsedCommands(outConvertedMeasures, outCourse.ChartCommands, error, &warnings_course))
 			{
-				if (error) *error = "Course " + std::to_string(out.Courses.size()) + ", " + *error;
+				if (error && !error->Message.empty()) {
+					error->Message = "Course " + std::to_string(out.Courses.size()) + ", " + std::move(error->Message);
+					error->IdxCourse = &inCourseIt - &in.Courses[0];
+				}
+				for (auto& warn : warnings_course) {
+					warnings->push_back({
+						 "Course " + std::to_string(out.Courses.size()) + ", " + std::move(warn.Message),
+						 warn.Beat, &inCourseIt - &in.Courses[0],
+					});
+				}
 				return false;
 			}
 		}

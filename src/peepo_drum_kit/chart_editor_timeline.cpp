@@ -1456,6 +1456,11 @@ namespace PeepoDrumKit
 		}
 	}
 
+	void ChartTimeline::ScrollToCursor(ChartContext& context)
+	{
+		ScrollToTimelinePosition(Camera, Regions, context, context.GetCursorTime());
+	}
+
 	void ChartTimeline::ExecuteClipboardAction(ChartContext& context, ClipboardAction action)
 	{
 		static constexpr cstr clipboardTextHeader = "// PeepoDrumKit Clipboard";
