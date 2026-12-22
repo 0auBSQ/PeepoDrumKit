@@ -69,25 +69,22 @@ namespace PeepoDrumKit
 	TjaCompat ChartCompat(const std::map<std::string, std::string>& metadata)
 	{
 		if (auto it = metadata.find("COMPAT"); it != metadata.end())
-		{
-			const auto& mode = it->second;
-			if (ASCII::MatchesInsensitive(mode, "jiro1")) return TjaCompat::Jiro1;
-			if (ASCII::MatchesInsensitive(mode, "jiro2")) return TjaCompat::Jiro2;
-			if (ASCII::MatchesInsensitive(mode, "tmg")) return TjaCompat::TMG;
-			if (ASCII::MatchesInsensitive(mode, "tjap3")) return TjaCompat::TJAP3;
-		}
+			for (size_t i = 0; i < std::size(TjaCompatNames); ++i)
+				if (ASCII::MatchesInsensitive(it->second, TjaCompatNames[i])) return static_cast<TjaCompat>(i);
 		return TjaCompat::OOS;
 	}
 
-	NoteDirection DirectionCursor::Next(const ChartCourse& course, Beat at, bool rollOrBar)
+	NoteDirection DirectionCursor::Next(const ChartCourse& course, Beat at, bool isRoll, bool isBar)
 	{
 		while (NextIndex < course.ExtraCommands.size() && course.ExtraCommands[NextIndex].first <= at)
 		{
 			const auto& cmd = course.ExtraCommands[NextIndex++].second;
 			if (cmd.Type == TJA::ParsedChartCommandType::ChangeDirection) Value = cmd.Param.ChangeDirection.Direction;
 		}
-		if (rollOrBar && course.Compat == TjaCompat::TJAP3) return {};
-		return { Value, course.LastPathTiming() };
+		// TJAP3 ignores #DIRECTION on both rolls and bar lines, but only rolls lose vertical motion.
+		if ((isRoll || isBar) && course.Compat == TjaCompat::TJAP3)
+			return { TJA::ScrollDirection::FromRight, course.Compat, isRoll };
+		return { Value, course.Compat };
 	}
 
 	Complex NoteDirection::Apply(Complex displacement) const
@@ -95,9 +92,12 @@ namespace PeepoDrumKit
 		const auto dir = EnumToIndex(Value);
 		static constexpr int x[] = { 1, 0, 0, 1, 1, -1, -1, -1 };
 		static constexpr int y[] = { 0, -1, 1, -1, 1, 0, -1, 1 };
-		if (!dir || dir >= std::size(x)) return displacement;
-		return Complex(x[dir] * displacement.GetRealPart(), KeepVertical && displacement.GetImaginaryPart() != 0 ?
-			displacement.GetImaginaryPart() : y[dir] * displacement.GetRealPart());
+		// OpenTaiko sets the imaginary axis before applying an explicit #DIRECTION.
+		const bool keepY = Compat == TjaCompat::OOS || Compat == TjaCompat::TJAP3;
+		const f32 dx = displacement.GetRealPart(), dy = displacement.GetImaginaryPart();
+		if (HorizontalOnly) return Complex(dx, 0);
+		if (!dir || dir >= std::size(x)) return Complex(dx, keepY ? dy : -dy);
+		return Complex(x[dir] * dx, keepY && dy != 0 ? dy : y[dir] * dx);
 	}
 
 	namespace BranchPlayback

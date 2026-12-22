@@ -345,21 +345,6 @@ namespace PeepoDrumKit
 	template <>
 	constexpr ScrollChange FallbackEvent<ScrollChange> = {Beat::Zero(), Complex(1.0f, 0.0f)};
 
-	enum class EScrollPosViewType { TJAP3, Jiro2, Disabled, Count };
-	constexpr cstr strScrollSpeedViewType[] = { u8"OpTk/TJAP3 (i is up)", u8"Jiro2 (i is down)", u8"Disabled" };
-	static const std::function<vec2(Complex)> scrollPosToViews[] = {
-		[](Complex cpx) { return vec2{cpx.GetRealPart(), cpx.GetImaginaryPart()}; },
-		[](Complex cpx) { return vec2{cpx.GetRealPart(), -cpx.GetImaginaryPart()}; },
-		[](Complex cpx) { return vec2{cpx.GetRealPart(), cpx.GetImaginaryPart()}; },
-	};
-
-	static inline std::function<vec2(Complex)> GetScrollPosToView(EScrollPosViewType type) {
-		size_t index = EnumToIndex(type);
-		if (index >= std::size(scrollPosToViews))
-			index = EnumToIndex(EScrollPosViewType::TJAP3);
-		return scrollPosToViews[index];
-	}
-
 	enum class EScrollDistanceViewType { PDK, TJAP3Old, TJAP3, OpTk, Count };
 	constexpr cstr strScrollDistanceViewType[] = { "PDK (~949.3px)", "TJAP3 Old (~954.4px)", "TJAP3 1.6+ (~954.5px)", "OpTk (960px)" };
 	constexpr f64 px720pScrollDistanceView4Beats[] = {
@@ -487,7 +472,8 @@ namespace PeepoDrumKit
 	}
 	constexpr Complex HiSpeedOrDefault(const HiSpeedChange* v) { return (v == nullptr) ? Complex(1.0f, 0.0f) : v->HiSpeed; }
 
-	enum class TjaCompat { OOS, TJAP3, Jiro1, Jiro2, TMG };
+	enum class TjaCompat { OOS, TJAP3, Jiro1, Jiro2, TMG, Count };
+	inline constexpr cstr TjaCompatNames[] = { "OOS", "TJAP3", "Jiro1", "Jiro2", "TMG" };
 	TjaCompat ChartCompat(const std::map<std::string, std::string>& metadata);
 
 	using TimedCommands = std::vector<std::pair<Beat, TJA::ParsedChartCommand>>;
@@ -503,8 +489,14 @@ namespace PeepoDrumKit
 	struct NoteDirection
 	{
 		TJA::ScrollDirection Value = TJA::ScrollDirection::FromRight;
-		bool KeepVertical = false;
+		TjaCompat Compat = TjaCompat::OOS;
+		bool HorizontalOnly = false;
 		Complex Apply(Complex displacement) const;
+		vec2 ToLane(Complex displacement) const
+		{
+			const auto pos = Apply(displacement);
+			return { pos.GetRealPart(), pos.GetImaginaryPart() };
+		}
 	};
 
 	// Walk the sparse command list once when visiting notes or bars in order.
@@ -512,7 +504,7 @@ namespace PeepoDrumKit
 	{
 		size_t NextIndex = 0;
 		TJA::ScrollDirection Value = TJA::ScrollDirection::FromRight;
-		NoteDirection Next(const struct ChartCourse& course, Beat at, bool rollOrBar);
+		NoteDirection Next(const struct ChartCourse& course, Beat at, bool isRoll, bool isBar = false);
 	};
 
 	struct BranchPath
@@ -678,7 +670,6 @@ namespace PeepoDrumKit
 		// std::string BackgroundMovieFileName;
 		// Time MovieOffset = {};
 
-		EScrollPosViewType ScrollSpeedViewType = EScrollPosViewType::TJAP3;
 		EScrollDistanceViewType ScrollDistance4BeatsType = EScrollDistanceViewType::PDK;
 
 		std::map<std::string, std::string> OtherMetadata;

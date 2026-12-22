@@ -1445,6 +1445,7 @@ namespace PeepoDrumKit
 	void ChartEditor::CreateNewDifficulty(ChartContext& context, DifficultyType difficulty)
 	{
 		auto course = std::make_unique<ChartCourse>();
+		course->Compat = ChartCompat(context.Chart.OtherMetadata);
 
 		// old behavior: use first course for timing events
 		// new behavior: use selected course for non-note events

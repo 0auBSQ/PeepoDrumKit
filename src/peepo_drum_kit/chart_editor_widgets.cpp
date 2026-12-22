@@ -520,6 +520,7 @@ namespace PeepoDrumKit
 				Gui::TextWrapped("- Create branch areas with Tab selections and edit OpenTaiko conditions, #SECTION and #LEVELHOLD.");
 				Gui::TextWrapped("- Edit and preview Normal, Expert and Master routes. Red lanes mark unreachable paths.");
 				Gui::TextWrapped("- Follow OpenTaiko command scope and timing when routes split and rejoin.");
+				Gui::TextWrapped("- Set COMPAT in Chart Properties to control branch timing and vertical #SCROLL direction.");
 				Gui::TextWrapped("- Review import warnings with line numbers and details when a chart cannot be opened.");
 				Gui::TextUnformatted("");
 				Gui::PopFont();
@@ -2326,6 +2327,7 @@ namespace PeepoDrumKit
 			if (Gui::Property::BeginTable(ImGuiTableFlags_BordersInner)) {
 				const std::string* localeToRemove = nullptr;
 				for (auto&& [key, val] : properties) {
+					if (&properties == &context.Chart.OtherMetadata && key == "COMPAT") continue;
 					Gui::Property::PropertyTextValueFunc(key, [&]
 					{
 						Gui::SetNextItemWidth(getInsertButtonWidth());
@@ -2402,8 +2404,34 @@ namespace PeepoDrumKit
 			data->EventChar = ASCII::IETFLangTagToTJALangTag(data->EventChar); // TJA-ize
 			return 0;
 		};
-		static constexpr auto keyFilter = [](std::string_view in) { return !in.empty() && TJA::IsUnknownKeyColonValue(in); };
+		static constexpr auto keyFilter = [](std::string_view in) { return !in.empty() && !ASCII::MatchesInsensitive(in, "COMPAT") && TJA::IsUnknownKeyColonValue(in); };
 		PropertyMapCollapsingHeader(context, label, otherMetadata, UI_Str("ACT_ADD_NEW_METADATA"), pNewMetadataKey, charFilter, keyFilter, "");
+	}
+
+	namespace Commands
+	{
+		struct ChangeChartCompat : Undo::Command
+		{
+			ChartContext& Context;
+			std::optional<std::string> Header;
+
+			ChangeChartCompat(ChartContext& context, TjaCompat mode) : Context(context), Header(TjaCompatNames[EnumToIndex(mode)]) {}
+			void Swap()
+			{
+				// Keep an absent header distinct from an explicit COMPAT:OOS on undo.
+				auto& chart = Context.Chart;
+				auto previous = chart.OtherMetadata.extract("COMPAT");
+				if (Header) chart.OtherMetadata.emplace("COMPAT", *Header);
+				Header = previous.empty() ? std::nullopt : std::optional<std::string>(std::move(previous.mapped()));
+				const auto mode = ChartCompat(chart.OtherMetadata);
+				for (auto& course : chart.Courses) course->Compat = mode;
+				if (!Context.GetIsPlayback()) Context.SetCursorBeat(Context.GetCursorBeat());
+			}
+			void Undo() override { Swap(); }
+			void Redo() override { Swap(); }
+			Undo::MergeResult TryMerge(Undo::Command&) override { return Undo::MergeResult::Failed; }
+			Undo::CommandInfo GetInfo() const override { return { "Change chart compatibility" }; }
+		};
 	}
 
 	void ChartPropertiesWindow::DrawGui(ChartContext& context, const ChartPropertiesWindowIn& in, ChartPropertiesWindowOut& out)
@@ -2440,6 +2468,15 @@ namespace PeepoDrumKit
 					Gui::SetNextItemWidth(-1.0f);
 					if (Gui::InputTextWithHint("##ChartCreator", "n/a", &chart.ChartCreator))
 						context.Undo.NotifyChangesWereMade();
+				});
+				Gui::Property::PropertyTextValueFunc(UI_Str("CHART_PROP_COMPAT"), [&]
+				{
+					static constexpr cstr compatLabels[] = { "OOS (Default)", "TJAP3", "Jiro1", "Jiro2", "TMG" };
+					auto mode = course.Compat;
+					Gui::SetNextItemWidth(-1.0f);
+					if (Gui::ComboEnum("##Compat", &mode, compatLabels) && mode != course.Compat)
+						context.Undo.Execute<Commands::ChangeChartCompat>(context, mode);
+					Gui::SetItemTooltip("Sets vertical #SCROLL direction and branch timing for all difficulties.");
 				});
 				Gui::Property::PropertyTextValueFunc(UI_Str("CHART_PROP_SONG_FILE_NAME"), [&]
 				{

@@ -213,12 +213,11 @@ namespace PeepoDrumKit
 			Complex scrollSpeed,
 			ScrollMethod scrollType,
 			f64 pxWorldPer4Beats,
-			EScrollPosViewType scrollPosViewType,
 			const TempoMapAccelerationStructure& accelerationStructure,
 			NoteDirection direction
 		) const
 		{
-			return originLane + TimeToLaneSpace(cursorTime, cursorHBScrollBeatTick, noteTime, noteBeat, tempo, scrollSpeed, scrollType, pxWorldPer4Beats, scrollPosViewType, accelerationStructure, direction);
+			return originLane + TimeToLaneSpace(cursorTime, cursorHBScrollBeatTick, noteTime, noteBeat, tempo, scrollSpeed, scrollType, pxWorldPer4Beats, accelerationStructure, direction);
 		}
 
 		vec2 GetHitCircleCoordinatesScreen(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccelerationStructure& accelerationStructure) const
@@ -236,26 +235,24 @@ namespace PeepoDrumKit
 			Complex scrollSpeed,
 			ScrollMethod scrollType, 
 			f64 pxWorldPer4Beats,
-			EScrollPosViewType scrollPosViewType,
 			const TempoMapAccelerationStructure& accelerationStructure,
 			NoteDirection direction
 		) const
 		{
-			Complex readaptedScrollSpeed = (scrollType == ScrollMethod::BMSCROLL || scrollPosViewType == EScrollPosViewType::Disabled) ? Complex(1.f, 0.f) : scrollSpeed;
-			if (scrollPosViewType == EScrollPosViewType::Disabled) direction = {};
+			const Complex readaptedScrollSpeed = scrollType == ScrollMethod::BMSCROLL ? Complex(1.f, 0.f) : scrollSpeed;
 			switch (scrollType) {
 				case (ScrollMethod::HBSCROLL):
 				case (ScrollMethod::BMSCROLL):
 				{
 					auto noteHBScrollBeatTick = accelerationStructure.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(noteBeat, noteTime);
 					Complex posComplex = readaptedScrollSpeed * (noteHBScrollBeatTick - cursorHBScrollBeatTick) * (pxWorldPer4Beats / 4);
-					return GetScrollPosToView(scrollPosViewType)(direction.Apply(posComplex));
+					return direction.ToLane(posComplex);
 				}
 				case (ScrollMethod::NMSCROLL):
 				default:
 				{
 					Complex posComplex = ((readaptedScrollSpeed * tempo.BPM) / 60.0f) * (noteTime - cursorTime).ToSec_F32() * (pxWorldPer4Beats / 4);
-					return GetScrollPosToView(scrollPosViewType)(direction.Apply(posComplex));
+					return direction.ToLane(posComplex);
 				}
 			}
 		}

@@ -145,7 +145,7 @@ namespace PeepoDrumKit
 			Chart = std::move(chart);
 			ChartFilePath = std::move(filePath);
 			if (Chart.Courses.empty())
-				Chart.Courses.emplace_back(std::make_unique<ChartCourse>());
+				Chart.Courses.emplace_back(std::make_unique<ChartCourse>())->Compat = ChartCompat(Chart.OtherMetadata);
 			ChartSelectedCourse = Chart.Courses.front().get();
 			ChartSelectedBranch = BranchType::Normal;
 			ResetChartsCompared();

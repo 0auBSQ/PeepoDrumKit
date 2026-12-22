@@ -4069,17 +4069,6 @@ namespace PeepoDrumKit
 					switch (rowIt.RowType) {
 					default:
 						break;
-					case TimelineRowType::ScrollSpeed:
-						{
-							Gui::SameLine();
-							vec2 padding = Gui::GetStyle().FramePadding;
-							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + padding.y });
-							Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
-							Gui::ComboEnum("##ScrollSpeedViewType", &context.Chart.ScrollSpeedViewType, strScrollSpeedViewType);
-
-							Gui::SetItemTooltip(UI_Str("EVENT_SCROLL_SPEED_VIEW_TOOLTIP"));
-						}
-						break;
 					case TimelineRowType::JPOSScroll:
 						{
 							Gui::SameLine();
