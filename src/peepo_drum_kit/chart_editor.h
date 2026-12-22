@@ -21,6 +21,7 @@ namespace PeepoDrumKit
 		std::string ChartFilePath;
 		ChartProject Chart;
 		std::string Error;
+		std::vector<std::string> Warnings;
 		u64 Revision = 0;
 		b8 CreateBackup = false;
 
@@ -75,6 +76,8 @@ namespace PeepoDrumKit
 		ChartGamePreview gamePreview = {};
 
 		std::future<AsyncImportChartResult> importChartFuture {};
+		std::vector<std::string> importDiagnostics;
+		bool showImportDiagnostics = false;
 		std::future<AsyncLoadSongResult> loadSongFuture {};
 		std::future<RasterizedBitmap> loadJacketFuture {};
 		CPUStopwatch loadSongStopwatch = {};

@@ -137,6 +137,12 @@ namespace PeepoDrumKit
 		}
 	}
 
+}
+
+#include "chart_branches.inl"
+
+namespace PeepoDrumKit
+{
 	std::string ChartCourse::LevelText() const
 	{
 		return ASCII::ToStringWithFixedBufferInput([&](char* begin, char* end)
@@ -168,6 +174,7 @@ namespace PeepoDrumKit
 	{
 		// NOTE: Technically only need to look at the last item of each sorted list **but just to be sure**, in case there is something wonky going on with out-of-order durations or something
 		Beat maxBeat = course.ExtraCommands.empty() ? Beat::Zero() : course.ExtraCommands.back().first;
+		if (!course.Branches.empty()) maxBeat = Max(maxBeat, course.Branches.back().End);
 		ApplyForEachGenericList([&](GenericList list, const auto& typedList)
 		{
 			for (const auto& v : typedList)
@@ -180,6 +187,7 @@ namespace PeepoDrumKit
 	{
 		// NOTE: Fast version by only look at the last item of each sorted list
 		Beat maxBeat = course.ExtraCommands.empty() ? Beat::Zero() : course.ExtraCommands.back().first;
+		if (!course.Branches.empty()) maxBeat = Max(maxBeat, course.Branches.back().End);
 		ApplyForEachGenericList([&](GenericList list, const auto& typedList)
 		{
 			if (!typedList.empty()) {
@@ -190,7 +198,7 @@ namespace PeepoDrumKit
 		return maxBeat;
 	}
 
-	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out)
+	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out, TJA::ErrorList* warnings, std::string* error)
 	{
 		out.ChartDuration = Time::Zero();
 		out.ImportedBPM = inTJA.Metadata.BPM;
@@ -216,7 +224,13 @@ namespace PeepoDrumKit
 			if (!inTJA.Courses[i].HasChart) // metadata-only TJA section
 				continue;
 
-			const TJA::ConvertedCourse& inCourse = TJA::ConvertParsedToConvertedCourse(inTJA, inTJA.Courses[i]);
+			const auto& source = inTJA.Courses[i];
+			std::vector<BranchIO::Block> blocks;
+			TJA::ParsedCourse common;
+			const bool branched = std::any_of(source.ChartCommands.begin(), source.ChartCommands.end(), [](const auto& cmd)
+				{ return cmd.Type == TJA::ParsedChartCommandType::BranchStart || cmd.Type == TJA::ParsedChartCommandType::BranchEnd || BranchIO::Selector(cmd.Type); });
+			if (branched && !BranchIO::Split(inTJA, source, common, blocks, warnings, error)) return false;
+			const auto inCourse = TJA::ConvertParsedToConvertedCourse(inTJA, branched ? common : source);
 			ChartCourse& outCourse = *out.Courses.emplace_back(std::make_unique<ChartCourse>());
 
 			// HACK: Write proper enum conversion functions
@@ -236,8 +250,6 @@ namespace PeepoDrumKit
 			outCourse.TempoMap.Signature.Sorted = { TimeSignatureChange(Beat::Zero(), TimeSignature(4, 4)) };
 			TimeSignature lastSignature = TimeSignature(4, 4);
 
-			i32 currentBalloonIndex = 0;
-
 			BeatSortedList<TempTimedDelayCommand> tempSortedDelayCommands;
 			BeatSortedForwardIterator<TempTimedDelayCommand> tempDelayCommandsIt;
 			for (const TJA::ConvertedMeasure& inMeasure : inCourse.Measures)
@@ -250,14 +262,19 @@ namespace PeepoDrumKit
 			{
 				outCourse.ImportedMeasures.push_back(inMeasure.Layout);
 				for (const auto& [offset, command] : inMeasure.ExtraCommands)
-					outCourse.ExtraCommands.emplace_back(inMeasure.StartTime + offset, command);
+					if (command.Type != TJA::ParsedChartCommandType::BranchStart && command.Type != TJA::ParsedChartCommandType::BranchEnd)
+						outCourse.ExtraCommands.emplace_back(inMeasure.StartTime + offset, command);
 				for (const TJA::ConvertedNote& inNote : inMeasure.Notes)
 				{
 					if (inNote.Type == TJA::NoteType::End_BalloonOrDrumroll)
 					{
-						// TODO: Proper handling
+						// A shared 8 immediately after a join can terminate rolls on only some paths.
 						if (!outCourse.Notes_Normal.Sorted.empty())
-							outCourse.Notes_Normal.Sorted.back().BeatDuration = (inMeasure.StartTime + inNote.TimeWithinMeasure) - outCourse.Notes_Normal.Sorted.back().BeatTime;
+						{
+							auto& head = outCourse.Notes_Normal.Sorted.back();
+							if (IsLongNote(head.Type) && head.BeatDuration == Beat::Zero())
+								head.BeatDuration = inMeasure.StartTime + inNote.TimeWithinMeasure - head.BeatTime;
+						}
 						continue;
 					}
 
@@ -272,13 +289,6 @@ namespace PeepoDrumKit
 					const TempTimedDelayCommand* delayCommandForThisNote = tempDelayCommandsIt.Next(tempSortedDelayCommands.Sorted, outNote.BeatTime);
 					outNote.TimeOffset = (delayCommandForThisNote != nullptr) ? delayCommandForThisNote->Delay : Time::Zero();
 
-					if (inNote.Type == TJA::NoteType::Start_Balloon || inNote.Type == TJA::NoteType::Start_BaloonSpecial || inNote.Type == TJA::NoteType::Fuse)
-					{
-						// TODO: Implement properly with correct branch handling
-						if (InBounds(currentBalloonIndex, inCourse.CourseMetadata.BALLOON))
-							outNote.BalloonPopCount = inCourse.CourseMetadata.BALLOON[currentBalloonIndex];
-						currentBalloonIndex++;
-					}
 				}
 
 				if (inMeasure.TimeSignature != lastSignature)
@@ -329,6 +339,9 @@ namespace PeepoDrumKit
 			// outCourse.ScoreDiff = inCourse.CourseMetadata.SCOREDIFF;
 
 			outCourse.OtherMetadata = inCourse.CourseMetadata.Others;
+			outCourse.Compat = ChartCompat(inTJA.Metadata.Others);
+			if (!BranchIO::Import(outCourse, inCourse, blocks, warnings, error)) return false;
+			BranchIO::ReadBalloons(outCourse, inCourse.CourseMetadata, warnings);
 
 			outCourse.TempoMap.RebuildAccelerationStructure();
 			outCourse.RecalculateNoteStates();
@@ -402,7 +415,12 @@ namespace PeepoDrumKit
 			outCourse.Metadata.START_PLAYERSIDE = inCourse.PlayerSide;
 			outCourse.Metadata.NOTESDESIGNER = inCourse.CourseCreator;
 			outCourse.BeforeStart = inCourse.CommandsBeforeStart;
-			for (const Note& inNote : inCourse.Notes_Normal) if (IsBalloonNote(inNote.Type)) { outCourse.Metadata.BALLOON.push_back(inNote.BalloonPopCount); }
+			if (auto reason = inCourse.ValidateBranches(); !reason.empty())
+			{
+				if (error) *error = "Course " + std::to_string(out.Courses.size()) + " - " + reason;
+				return false;
+			}
+			BranchIO::WriteBalloons(inCourse, outCourse.Metadata);
 			// outCourse.Metadata.SCOREINIT = inCourse.ScoreInit;
 			// outCourse.Metadata.SCOREDIFF = inCourse.ScoreDiff;
 
@@ -426,7 +444,7 @@ namespace PeepoDrumKit
 				return false;
 			}
 			Beat lastNoteEnd = Beat::Zero();
-			for (const auto& note : inCourse.Notes_Normal) lastNoteEnd = Max(lastNoteEnd, note.GetEnd());
+			for (const auto& note : inCourse.Notes_Normal) if (!inCourse.BranchAt(note.BeatTime)) lastNoteEnd = Max(lastNoteEnd, note.GetEnd());
 			for (const auto& change : inCourse.TempoMap.Signature)
 			{
 				if (!IsTimeSignatureSupported(change.Signature))
@@ -503,6 +521,7 @@ namespace PeepoDrumKit
 			Time lastNoteTimeOffset = Time::Zero();
 			for (const Note& inNote : inCourse.Notes_Normal)
 			{
+				if (inCourse.BranchAt(inNote.BeatTime)) continue;
 				TJA::ConvertedMeasure* outConvertedMeasure = tryFindMeasureForBeat(outConvertedMeasures, inNote.BeatTime);
 				if (assert(outConvertedMeasure != nullptr); outConvertedMeasure != nullptr)
 					outConvertedMeasure->Notes.push_back(TJA::ConvertedNote { (inNote.BeatTime - outConvertedMeasure->StartTime), ConvertTJANoteType(inNote.Type) });
@@ -598,7 +617,7 @@ namespace PeepoDrumKit
 					outConvertedMeasureEnd->GoGoChanges.push_back(TJA::ConvertedGoGoChange{ (endTime - outConvertedMeasureEnd->StartTime), false });
 			}
 
-			if (!TJA::ConvertConvertedMeasuresToParsedCommands(outConvertedMeasures, outCourse.ChartCommands, error))
+			if (!BranchIO::Write(inCourse, outConvertedMeasures, outCourse.ChartCommands, error))
 			{
 				if (error) *error = "Course " + std::to_string(out.Courses.size()) + ", " + *error;
 				return false;

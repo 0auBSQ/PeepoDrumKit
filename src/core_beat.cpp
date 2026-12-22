@@ -440,6 +440,7 @@ Beat TempoMapAccelerationStructure::ConvertTimeToBeatUsingLookupTableBinarySearc
 		const auto& s = *std::prev(next);
 		if (time == s.StartTime) return s.Start;
 		Beat beat = s.Start + Beat::FromBeatsFraction((time - s.StartTime).Seconds / s.SecondsPerBeat);
+		if (next != Segments.end() && beat > next->Start) return next->Start; // hold during a delay
 		if (truncTo0 && next != Segments.end() && beat >= next->Start && time != next->StartTime)
 		{
 			// A time immediately before a change can round to the change itself.
@@ -450,6 +451,7 @@ Beat TempoMapAccelerationStructure::ConvertTimeToBeatUsingLookupTableBinarySearc
 		return beat;
 	}
 	if (time < Time::Zero()) return Beat::FromBeatsFraction(time.Seconds / std::abs(Segments.front().SecondsPerBeat));
+	if (Segments.front().StartTime > time && Segments.front().SecondsPerBeat > 0) return Beat::Zero();
 	return -Beat::FromBeats(1);
 }
 
@@ -459,11 +461,11 @@ Complex TempoMapAccelerationStructure::ConvertBeatAndTimeToHBScrollBeatTickUsing
 	return s.Scroll + s.ScrollPerBeat * static_cast<f32>((time - s.StartTime).Seconds / s.SecondsPerBeat);
 }
 
-void TempoMapAccelerationStructure::Rebuild(const TempoChange* tempos, size_t tempoCount, const HiSpeedChange* speeds, size_t speedCount, const TimeSignatureChange* meters, size_t meterCount)
+void TempoMapAccelerationStructure::Rebuild(const TempoChange* tempos, size_t tempoCount, const HiSpeedChange* speeds, size_t speedCount, const TimeSignatureChange* meters, size_t meterCount, const std::vector<Shift>& shifts)
 {
 	Segments.clear();
 	DirectionStarts.clear();
-	size_t t = 0, h = 0, m = 0;
+	size_t t = 0, h = 0, m = 0, shift = 0;
 	Tempo tempo = FallbackTempo;
 	Complex speed = FallbackHiSpeed;
 	TimeSignature meter = FallbackTimeSignature;
@@ -479,11 +481,18 @@ void TempoMapAccelerationStructure::Rebuild(const TempoChange* tempos, size_t te
 		const i32 direction = Sign(meter) < 0 ? -1 : 1;
 		const f64 slope = direction * 60.0 / SafetyCheckTempo(tempo).BPM;
 		const Complex scrollSlope = speed * static_cast<f32>(direction);
-		if (Segments.empty() || (Segments.back().SecondsPerBeat < 0) != (slope < 0))
+		const Time beforeShift = time;
+		while (shift < shifts.size() && shifts[shift].At == start)
+		{
+			time += shifts[shift].Elapsed;
+			scroll = scroll + shifts[shift++].Scroll;
+		}
+		if (Segments.empty() || (Segments.back().SecondsPerBeat < 0) != (slope < 0) ||
+			(slope > 0 ? time < beforeShift : time > beforeShift))
 			DirectionStarts.push_back(Segments.size());
 		Segments.push_back({ start, time, scroll, slope, scrollSlope });
 
-		Beat next = Beat::OpenEnd();
+		Beat next = shift < shifts.size() ? shifts[shift].At : Beat::OpenEnd();
 		if (t < tempoCount) next = Min(next, tempos[t].Beat);
 		if (h < speedCount) next = Min(next, speeds[h].Beat);
 		// A same-direction meter change needs no timing segment unless its exact

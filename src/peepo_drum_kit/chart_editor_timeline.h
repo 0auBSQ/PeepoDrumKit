@@ -83,9 +83,12 @@ namespace PeepoDrumKit
 	{
 		Tempo,
 		TimeSignature,
+		Notes,
 		Notes_Normal,
 		Notes_Expert,
 		Notes_Master,
+		BranchCommands,
+		BranchAreas,
 		ScrollSpeed,
 		BarLineVisibility,
 		GoGoTime,
@@ -106,8 +109,11 @@ namespace PeepoDrumKit
 		"EVENT_TEMPO",
 		"EVENT_TIME_SIGNATURE",
 		"EVENT_NOTES",
+		"EVENT_NOTES_NORMAL",
 		"EVENT_NOTES_EXPERT",
 		"EVENT_NOTES_MASTER",
+		"EVENT_BRANCH_COMMANDS",
+		"EVENT_BRANCH_AREAS",
 		"EVENT_SCROLL_SPEED",
 		"EVENT_BAR_LINE_VISIBILITY",
 		"EVENT_GO_GO_TIME",
@@ -125,9 +131,12 @@ namespace PeepoDrumKit
 		{
 		case TimelineRowType::Tempo: return GenericList::TempoChanges;
 		case TimelineRowType::TimeSignature: return GenericList::SignatureChanges;
+		case TimelineRowType::BranchAreas:
+		case TimelineRowType::BranchCommands: return GenericList::Count;
+		case TimelineRowType::Notes:
 		case TimelineRowType::Notes_Normal: return GenericList::Notes_Normal;
 		case TimelineRowType::Notes_Expert: return GenericList::Notes_Expert;
-		case TimelineRowType::Notes_Master: return GenericList::Notes_Expert;
+		case TimelineRowType::Notes_Master: return GenericList::Notes_Master;
 		case TimelineRowType::ScrollSpeed: return GenericList::ScrollChanges;
 		case TimelineRowType::BarLineVisibility: return GenericList::BarLineChanges;
 		case TimelineRowType::GoGoTime: return GenericList::GoGoRanges;
@@ -234,6 +243,7 @@ namespace PeepoDrumKit
 
 		// NOTE: All in screen space
 		TimelineRegions Regions = {};
+		bool ShowBranchRows = false;
 
 		// TODO: Add splitter behavior to allow resizing (?)
 		f32 CurrentSidebarWidth = 240.0f;
@@ -393,6 +403,7 @@ namespace PeepoDrumKit
 		static constexpr bool isLongEvent = IsMemberAvailable<TEvent, GenericMember::Beat_Duration>;
 		ChartCourse& course = *context.ChartSelectedCourse;
 
+		std::vector<GenericListStructWithType> localItems;
 		size_t nonTargetedEventSelectedItemCount = 0;
 		ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it) { nonTargetedEventSelectedItemCount += (it.List != List); });
 		if (nonTargetedEventSelectedItemCount <= 0)
@@ -420,6 +431,17 @@ namespace PeepoDrumKit
 				if (it.List != List)
 				{
 					const Beat itBeat = GetBeat(it, course);
+					if (const auto* area = course.BranchAt(itBeat))
+					{
+						const auto* last = get<List>(context.ActiveLane()).TryFindLastAtBeat(itBeat);
+						auto& item = localItems.emplace_back();
+						item.List = List;
+						auto& event = get<List>(item.Value);
+						event = last ? *last : FallbackEvent<TEvent>;
+						SetBeat(itBeat, event);
+						if constexpr (isLongEvent) SetBeatDuration(Min(area->End - itBeat, GetGridBeatSnap(CurrentGridBarDivision)), event);
+						return;
+					}
 					if (TEvent* lastEvent = eventList->TryFindLastAtBeat(itBeat); lastEvent != nullptr && GetBeat(*lastEvent) == itBeat) {
 						if constexpr (isLongEvent)
 							eventsThatAlreadyExist.push_back(lastEvent - &(*eventList)[0]); // vectors guarantee linear addresses
@@ -453,7 +475,7 @@ namespace PeepoDrumKit
 				}
 			});
 
-		if (!eventsThatAlreadyExist.empty() || !eventsToAdd.empty())
+		if (!localItems.empty() || !eventsThatAlreadyExist.empty() || !eventsToAdd.empty())
 		{
 			if (*Settings.General.ConvertSelectionToScrollChanges_UnselectOld)
 				ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it) { SetIsSelected(false, it, course); });
@@ -469,14 +491,16 @@ namespace PeepoDrumKit
 				}
 			}
 
+			std::unique_ptr<Undo::Command> other;
 			if (!eventsToAdd.empty()) {
 				if constexpr (Commands::TempoMapMemberPointer<TEvent> != nullptr)
-					context.Undo.Execute<Commands::AddMultipleChartEvents<TEvent>>(&course, &course.TempoMap, std::move(eventsToAdd));
+					other = std::make_unique<Commands::AddMultipleChartEvents<TEvent>>(&course, &course.TempoMap, std::move(eventsToAdd));
 				else if constexpr (!isLongEvent)
-					context.Undo.Execute<Commands::AddMultipleChartEvents<TEvent>>(&course, &get<List>(course), std::move(eventsToAdd));
+					other = std::make_unique<Commands::AddMultipleChartEvents<TEvent>>(&course, &get<List>(course), std::move(eventsToAdd));
 				else
-					context.Undo.Execute<Commands::AddMultipleLongChartEvents<TEvent>>(&course, &get<List>(course), std::move(eventsToEdit));
+					other = std::make_unique<Commands::AddMultipleLongChartEvents<TEvent>>(&course, &get<List>(course), std::move(eventsToEdit));
 			}
+			context.InsertBranchEvents(localItems, std::move(other));
 		}
 	}
 }

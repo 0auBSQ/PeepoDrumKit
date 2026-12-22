@@ -4,6 +4,7 @@
 #include "core_beat.h"
 #include "file_format_tja.h"
 #include <unordered_map>
+#include <array>
 #include "chart_editor_i18n.h"
 
 namespace PeepoDrumKit
@@ -486,6 +487,64 @@ namespace PeepoDrumKit
 	}
 	constexpr Complex HiSpeedOrDefault(const HiSpeedChange* v) { return (v == nullptr) ? Complex(1.0f, 0.0f) : v->HiSpeed; }
 
+	enum class TjaCompat { OOS, TJAP3, Jiro1, Jiro2, TMG };
+	TjaCompat ChartCompat(const std::map<std::string, std::string>& metadata);
+
+	using TimedCommands = std::vector<std::pair<Beat, TJA::ParsedChartCommand>>;
+
+	// These events run on the song clock regardless of the route that contains them.
+	inline bool SharedBranchEvent(TJA::ParsedChartCommandType kind)
+	{
+		using K = TJA::ParsedChartCommandType;
+		return kind == K::ResetAccuracyValues || kind == K::SetJPOSScroll || kind == K::SetLyricLine;
+	}
+
+	// OpenTaiko applies #DIRECTION to the final displacement, after scroll mode and #HISPEED.
+	struct NoteDirection
+	{
+		TJA::ScrollDirection Value = TJA::ScrollDirection::FromRight;
+		bool KeepVertical = false;
+		Complex Apply(Complex displacement) const;
+	};
+
+	// Walk the sparse command list once when visiting notes or bars in order.
+	struct DirectionCursor
+	{
+		size_t NextIndex = 0;
+		TJA::ScrollDirection Value = TJA::ScrollDirection::FromRight;
+		NoteDirection Next(const struct ChartCourse& course, Beat at, bool rollOrBar);
+	};
+
+	struct BranchPath
+	{
+		BranchType Type;
+		TimedCommands Commands;
+		struct Bar { TimeSignature Meter; TJA::MeasureLayout Layout; };
+		std::vector<Bar> Bars;
+		TJA::MeasureLayout Boundary;
+		Beat ShortBy = Beat::Zero();
+	};
+
+	struct BranchRange
+	{
+		Beat Start, End; // [Start, End), including for an implicit join
+		std::string Condition = "p,70,90";
+		bool Open = false;
+		bool SharedRollEnd = false;
+		std::optional<TimeSignature> EntryMeter;
+		std::vector<TJA::ParsedChartCommand> Prefix;
+		std::vector<BranchPath> Paths;
+		bool IsSelected = false;
+		f32 ExpansionAnimationCurrent = 0.0f;
+		bool Contains(Beat beat) const { return Start <= beat && beat < End; }
+		const BranchPath* Path(BranchType type) const
+		{
+			for (const auto& path : Paths) if (path.Type == type) return &path;
+			return nullptr;
+		}
+		bool Reachable(BranchType type) const;
+	};
+
 	struct ChartCourse
 	{
 		DifficultyType Type = DifficultyType::Oni;
@@ -500,10 +559,30 @@ namespace PeepoDrumKit
 		size_t CommandsBeforeStart = 0;
 		std::vector<TJA::MeasureLayout> ImportedMeasures;
 		// Commands without editor lanes still have exact positions on export.
-		std::vector<std::pair<Beat, TJA::ParsedChartCommand>> ExtraCommands;
+		TimedCommands ExtraCommands;
+		std::vector<BranchRange> Branches;
+		bool HasSelectedBranches() const
+		{
+			return std::any_of(Branches.begin(), Branches.end(), [](const auto& area) { return area.IsSelected; });
+		}
+		TjaCompat Compat = TjaCompat::OOS;
+		bool LastPathTiming() const { return Compat == TjaCompat::OOS || Compat == TjaCompat::TJAP3; }
+		// OOS and TJAP3 dispatch Go-Go visuals for every route. The editor
+		// still shows the actual Go-Go interval authored on the chosen path.
+		std::optional<SortedGoGoRangesList> PreviewGoGoEffects;
+		// Map a shared marker on the displayed clock back to its authored position.
+		struct SharedMarker { Beat Display, Original; BranchType Path; TJA::ParsedChartCommandType Type; };
+		std::vector<SharedMarker> SharedMarkers;
+		bool LevelHeldAt(Beat split) const;
+		bool SeparateBalloons = false;
+		std::map<Beat, std::array<i32, 3>> SharedBalloonCounts;
+		const BranchRange* BranchAt(Beat beat) const;
+		bool CanPlaceNote(BranchType type, Beat start, Beat end) const;
+		std::string ValidateBranches() const;
+		void ProjectBranch(BranchType type, ChartCourse& result) const;
+		i64 PreviewRollHits(const ChartCourse& lane, const BranchRange& area, const TJA::BranchCondition& rule, Beat interval) const;
 		SortedTempoMap TempoMap;
 
-		// TODO: Have per-branch scroll speed changes (?)
 		SortedNotesList Notes_Normal;
 		SortedNotesList Notes_Expert;
 		SortedNotesList Notes_Master;
@@ -527,8 +606,8 @@ namespace PeepoDrumKit
 
 		std::map<std::string, std::string> OtherMetadata;
 
-		inline auto& GetNotes(BranchType branch) { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
-		inline auto& GetNotes(BranchType branch) const { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
+		inline auto& GetNotes(BranchType branch) { assert(branch < BranchType::Count); return branch == BranchType::Normal ? Notes_Normal : branch == BranchType::Expert ? Notes_Expert : Notes_Master; }
+		inline auto& GetNotes(BranchType branch) const { assert(branch < BranchType::Count); return branch == BranchType::Normal ? Notes_Normal : branch == BranchType::Expert ? Notes_Expert : Notes_Master; }
 
 		TJA::GameType GameTypeAt(Beat beat) const
 		{
@@ -670,7 +749,7 @@ namespace PeepoDrumKit
 	using DebugCompareChartsOnMessageFunc = std::function<void(std::string_view message, b8 isError)>;
 	void DebugCompareCharts(const ChartProject& chartA, const ChartProject& chartB, DebugCompareChartsOnMessageFunc onMessageFunc);
 
-	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out);
+	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out, TJA::ErrorList* warnings = nullptr, std::string* error = nullptr);
 	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, std::string* error = nullptr);
 }
 

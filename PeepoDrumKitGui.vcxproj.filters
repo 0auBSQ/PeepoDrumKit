@@ -179,6 +179,12 @@
     <ClInclude Include="src\peepo_drum_kit\chart_editor.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\peepo_drum_kit\chart_branches.inl">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\peepo_drum_kit\chart_editor_branches.inl">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\peepo_drum_kit\chart.h">
       <Filter>Header Files</Filter>
     </ClInclude>

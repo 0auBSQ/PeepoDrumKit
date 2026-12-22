@@ -215,10 +215,10 @@ namespace PeepoDrumKit
 			f64 pxWorldPer4Beats,
 			EScrollPosViewType scrollPosViewType,
 			const TempoMapAccelerationStructure& accelerationStructure,
-			const SortedJPOSScrollChangesList& jposScrollChanges
+			NoteDirection direction
 		) const
 		{
-			return originLane + TimeToLaneSpace(cursorTime, cursorHBScrollBeatTick, noteTime, noteBeat, tempo, scrollSpeed, scrollType, pxWorldPer4Beats, scrollPosViewType, accelerationStructure);
+			return originLane + TimeToLaneSpace(cursorTime, cursorHBScrollBeatTick, noteTime, noteBeat, tempo, scrollSpeed, scrollType, pxWorldPer4Beats, scrollPosViewType, accelerationStructure, direction);
 		}
 
 		vec2 GetHitCircleCoordinatesScreen(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccelerationStructure& accelerationStructure) const
@@ -227,7 +227,7 @@ namespace PeepoDrumKit
 		}
 
 		// NOTE: Same scale as world space but with (0,0) starting at the hit-circle center point
-		constexpr vec2 TimeToLaneSpace(
+		vec2 TimeToLaneSpace(
 			Time cursorTime,
 			Complex cursorHBScrollBeatTick,
 			Time noteTime,
@@ -237,23 +237,25 @@ namespace PeepoDrumKit
 			ScrollMethod scrollType, 
 			f64 pxWorldPer4Beats,
 			EScrollPosViewType scrollPosViewType,
-			const TempoMapAccelerationStructure& accelerationStructure
+			const TempoMapAccelerationStructure& accelerationStructure,
+			NoteDirection direction
 		) const
 		{
 			Complex readaptedScrollSpeed = (scrollType == ScrollMethod::BMSCROLL || scrollPosViewType == EScrollPosViewType::Disabled) ? Complex(1.f, 0.f) : scrollSpeed;
+			if (scrollPosViewType == EScrollPosViewType::Disabled) direction = {};
 			switch (scrollType) {
 				case (ScrollMethod::HBSCROLL):
 				case (ScrollMethod::BMSCROLL):
 				{
 					auto noteHBScrollBeatTick = accelerationStructure.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(noteBeat, noteTime);
 					Complex posComplex = readaptedScrollSpeed * (noteHBScrollBeatTick - cursorHBScrollBeatTick) * (pxWorldPer4Beats / 4);
-					return GetScrollPosToView(scrollPosViewType)(posComplex);
+					return GetScrollPosToView(scrollPosViewType)(direction.Apply(posComplex));
 				}
 				case (ScrollMethod::NMSCROLL):
 				default:
 				{
 					Complex posComplex = ((readaptedScrollSpeed * tempo.BPM) / 60.0f) * (noteTime - cursorTime).ToSec_F32() * (pxWorldPer4Beats / 4);
-					return GetScrollPosToView(scrollPosViewType)(posComplex);
+					return GetScrollPosToView(scrollPosViewType)(direction.Apply(posComplex));
 				}
 			}
 		}
@@ -277,6 +279,7 @@ namespace PeepoDrumKit
 			Tempo Tempo;
 			Complex HiSpeed;
 			Complex ScrollSpeed;
+			NoteDirection Direction;
 			vec2 ScrollDirectionView;
 			ScrollMethod ScrollType;
 			TJA::SuddenParams Sudden;

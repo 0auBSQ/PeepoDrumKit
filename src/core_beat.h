@@ -299,6 +299,8 @@ public:
 
 struct TempoMapAccelerationStructure
 {
+	// Discontinuities in a projected lane (delays and resynchronization at joins).
+	struct Shift { Beat At; Time Elapsed; Complex Scroll; };
 	// One anchor per distinct change beat. The last segment is open-ended.
 	struct Segment
 	{
@@ -315,7 +317,7 @@ struct TempoMapAccelerationStructure
 	Beat ConvertTimeToBeatUsingLookupTableBinarySearch(Time time, bool truncTo0 = false) const;
 	Complex ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(Beat beat, Time time) const;
 
-	void Rebuild(const TempoChange* tempoChanges, size_t tempoCount, const HiSpeedChange* hiSpeedChanges, size_t hiSpeedCount, const TimeSignatureChange* signatureChanges, size_t signatureCount);
+	void Rebuild(const TempoChange* tempoChanges, size_t tempoCount, const HiSpeedChange* hiSpeedChanges, size_t hiSpeedCount, const TimeSignatureChange* signatureChanges, size_t signatureCount, const std::vector<Shift>& shifts = {});
 };
 
 // NOTE: Used when no other tempo / time signature change is defined (empty list or pre-first beat)
@@ -339,7 +341,10 @@ public:
 	inline SortedTempoMap() { RebuildAccelerationStructure(); }
 
 	// NOTE: Must manually be called every time a TempoChange has been edited otherwise Beat <-> Time conversions will be incorrect
-	inline void RebuildAccelerationStructure() { AccelerationStructure.Rebuild(Tempo.data(), Tempo.size(), HiSpeed.data(), HiSpeed.size(), Signature.data(), Signature.size()); }
+	inline void RebuildAccelerationStructure(const std::vector<TempoMapAccelerationStructure::Shift>& shifts = {})
+	{
+		AccelerationStructure.Rebuild(Tempo.data(), Tempo.size(), HiSpeed.data(), HiSpeed.size(), Signature.data(), Signature.size(), shifts);
+	}
 	inline Time BeatToTime(Beat beat) const { return AccelerationStructure.ConvertBeatToTimeUsingLookupTableIndexing(beat); }
 	inline Beat TimeToBeat(Time time) const { return TimeToBeat(time, false); }
 	inline Beat TimeToBeat(Time time, bool truncTo0) const { return AccelerationStructure.ConvertTimeToBeatUsingLookupTableBinarySearch(time, truncTo0); }

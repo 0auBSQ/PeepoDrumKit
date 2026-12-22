@@ -510,7 +510,23 @@ namespace PeepoDrumKit
 				Gui::PopFont();
 				Gui::PopStyleColor();
 
-				// v1.2.2
+				// v1.2.3
+			{
+				Gui::PushStyleColor(ImGuiCol_Text, colors.RedBright);
+				Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Medium));
+				Gui::TextUnformatted("v1.2.3");
+				Gui::PopFont();
+				Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
+				Gui::TextWrapped("- Create branch areas with Tab selections and edit OpenTaiko conditions, #SECTION and #LEVELHOLD.");
+				Gui::TextWrapped("- Edit and preview Normal, Expert and Master routes. Red lanes mark unreachable paths.");
+				Gui::TextWrapped("- Follow OpenTaiko command scope and timing when routes split and rejoin.");
+				Gui::TextWrapped("- Review import warnings with line numbers and details when a chart cannot be opened.");
+				Gui::TextUnformatted("");
+				Gui::PopFont();
+				Gui::PopStyleColor();
+			}
+
+			// v1.2.2
 				{
 					Gui::PushStyleColor(ImGuiCol_Text, colors.RedBright);
 					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Medium));
@@ -768,7 +784,8 @@ namespace PeepoDrumKit
 
 			// Details
 			{
-				SortedNotesList& notes = context.ChartSelectedCourse->GetNotes(context.ChartSelectedBranch);
+				const auto& preview = context.Preview(*context.ChartSelectedCourse, context.ChartSelectedBranch);
+				const auto& notes = preview.Notes_Normal;
 
 				int _donCount = 0, _kaCount = 0, _kaDonCount = 0, _adLibCount = 0, _bombCount = 0, _maxCombo = 0;
 				int red = 0, yellow = 0, pink = 0, clap = 0;
@@ -778,7 +795,7 @@ namespace PeepoDrumKit
 					_bombCount += IsBombNote(note.Type);
 					if (!IsComboNote(note.Type)) continue;
 					++_maxCombo;
-					switch (GetBongoHit(note.Type, course.GameTypeAt(note.BeatTime)))
+					switch (GetBongoHit(note.Type, preview.GameTypeAt(note.BeatTime)))
 					{
 					case BongoHit::Red: ++red; break;
 					case BongoHit::Yellow: ++yellow; break;
@@ -1012,16 +1029,8 @@ namespace PeepoDrumKit
 				Gui::TextWrapped(
 					"NOTE: This is an altered, unofficial version of Peepo Drum Kit aimed to support wider gimmicks and to be a best fit with OpenTaiko.\n"
 					"Some main components are altered, like the 1/192nd grid being extended to be able to support odd tuplets (Quintuplets, Septuplets, Nonuplets.)\n"
-					"The following description is from the official version of Peepo Drum Kit.\n"
-					"\n"
-					"Peepo Drum Kit is not really a TJA editor in the same sense that a text editor is one.\n"
-					"It's a Taiko chart editor that transparently converts to and from the TJA format,"
-					" however its internal data representation of a chart differs significantly.\n"
-					"\n"
-					"As such, potential data-loss is the convertion process (to some extend) is to be expected.\n"
-					"This may either take the form of general formatting differences (removing comments, white space, etc.),\n"
-					"issues with (yet) unimplemented features (such as branches and other commands)\n"
-					"or general \"rounding errors\" due to notes and other commands being quantized onto a fixed 1/192nd grid (as is a common rhythm game convention).\n"
+					"Saving a TJA may change formatting, comments and unsupported commands.\n"
+					"Check Help > Import diagnostics for details about the current chart.\n"
 					"\n"
 					"To prevent the user from accidentally overwriting existing TJAs, that have not originally been created via this program (as marked by a \"PeepoDrumKit\" comment),\n"
 					"edited TJAs will therefore have a \".bak\" backup file created in-place before being overwritten.\n"
@@ -1467,8 +1476,11 @@ namespace PeepoDrumKit
 		auto& chart = context.Chart;
 		auto& course = *context.ChartSelectedCourse;
 
+		if (context.FocusBranchInspector) Gui::SetNextItemOpen(true);
 		if (Gui::CollapsingHeader(UI_Str("DETAILS_INSPECTOR_SELECTED_ITEMS"), ImGuiTreeNodeFlags_DefaultOpen))
 		{
+			if (context.FocusBranchInspector) Gui::SetScrollHereY(0.0f);
+			context.FocusBranchInspector = false;
 			defer { SelectedItems.clear(); };
 
 			// fetch values from events
@@ -1627,8 +1639,11 @@ namespace PeepoDrumKit
 				}
 			}
 
+			for (size_t i = 0; i < course.Branches.size(); ++i)
+				if (course.Branches[i].IsSelected) DrawBranchInspector(context, i);
 			if (SelectedItems.empty())
 			{
+				if (course.HasSelectedBranches()) return;
 				Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Large));
 				Gui::PushItemFlag(ImGuiItemFlags_Disabled, true);
 				Gui::PushStyleColor(ImGuiCol_Text, Gui::GetColorU32(ImGuiCol_TextDisabled));
@@ -2696,6 +2711,11 @@ namespace PeepoDrumKit
 
 		if (Gui::CollapsingHeader(UI_Str("DETAILS_CHART_EVENT_EVENTS"), ImGuiTreeNodeFlags_DefaultOpen))
 		{
+			if (course.BranchAt(context.GetCursorBeat()))
+			{
+				Gui::Text("Editing the %s route", BranchNames[EnumToIndex(context.ChartSelectedBranch)]);
+				Gui::SetItemTooltip("Edits affect this path. #SECTION and #JPOSSCROLL affect all paths.");
+			}
 			b8 isAnyItemOtherThanNotesSelected = false;
 			b8 isAnyItemNotInListSelected[EnumCount<GenericList>] = {}; // all false
 			ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it)
@@ -2722,11 +2742,24 @@ namespace PeepoDrumKit
 				const b8 disallowRemoveButton = (cursorBeat < Beat::Zero()) || context.GetIsPlayback();
 				const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeat < Beat::Zero());
 
-				const TempoChange* tempoChangeAtCursor = course.TempoMap.Tempo.TryFindLastAtBeat(cursorBeat);
+				using Kind = TJA::ParsedChartCommandType;
+				const bool split = course.BranchAt(cursorBeat) != nullptr;
+				const auto& lane = context.ActiveLane();
+				auto local = [&](Kind kind, auto set)
+				{
+					if (!split) return false;
+					TJA::ParsedChartCommand command { kind };
+					set(command.Param);
+					context.EditBranchCommand(cursorBeat, std::move(command), false);
+					return true;
+				};
+
+				const TempoChange* tempoChangeAtCursor = lane.TempoMap.Tempo.TryFindLastAtBeat(cursorBeat);
 				const Tempo tempoAtCursor = (tempoChangeAtCursor != nullptr) ? tempoChangeAtCursor->Tempo : FallbackEvent<TempoChange>.Tempo;
 				auto insertOrUpdateCursorTempoChange = [&](Tempo newTempo)
 				{
-					if (tempoChangeAtCursor == nullptr || tempoChangeAtCursor->Beat != cursorBeat)
+					if (local(Kind::ChangeTempo, [&](auto& p) { p.ChangeTempo.Value = newTempo; })) return;
+					if (!course.TempoMap.Tempo.TryFindExactAtBeat(cursorBeat))
 						context.Undo.Execute<Commands::AddTempoChange>(&course, &course.TempoMap, TempoChange(cursorBeat, newTempo));
 					else
 						context.Undo.Execute<Commands::UpdateTempoChange>(&course, &course.TempoMap, TempoChange(cursorBeat, newTempo));
@@ -2748,10 +2781,13 @@ namespace PeepoDrumKit
 						insertOrUpdateCursorTempoChange(Tempo(Clamp(v.BPM, MinBPM, MaxBPM)));
 
 					Gui::PushID(&course.TempoMap.Tempo);
-					if (!disallowRemoveButton && tempoChangeAtCursor != nullptr && tempoChangeAtCursor->Beat == cursorBeat)
+					if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::ChangeTempo) : course.TempoMap.Tempo.TryFindExactAtBeat(cursorBeat) != nullptr))
 					{
 						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveTempoChange>(&course, &course.TempoMap, cursorBeat);
+						{
+							if (split) context.EditBranchCommand(cursorBeat, { Kind::ChangeTempo }, true);
+							else context.Undo.Execute<Commands::RemoveTempoChange>(&course, &course.TempoMap, cursorBeat);
+						}
 					}
 					else
 					{
@@ -2771,13 +2807,14 @@ namespace PeepoDrumKit
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_TIME_SIGNATURE"), [&]
 				{
-					const TimeSignatureChange* signatureChangeAtCursor = course.TempoMap.Signature.TryFindLastAtBeat(cursorBeat);
+					const TimeSignatureChange* signatureChangeAtCursor = lane.TempoMap.Signature.TryFindLastAtBeat(cursorBeat);
 					const TimeSignature signatureAtCursor = (signatureChangeAtCursor != nullptr) ? signatureChangeAtCursor->Signature : FallbackEvent<TimeSignatureChange>.Signature;
 					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
 					auto insertOrUpdateCursorSignatureChange = [&](TimeSignature newSignature)
 					{
 						if (!IsTimeSignatureSupported(newSignature)) return;
-						if (signatureChangeAtCursor == nullptr || signatureChangeAtCursor->Beat != cursorBeat)
+						if (local(Kind::ChangeTimeSignature, [&](auto& p) { p.ChangeTimeSignature.Value = newSignature; })) return;
+						if (!course.TempoMap.Signature.TryFindExactAtBeat(cursorBeat))
 							context.Undo.Execute<Commands::AddTimeSignatureChange>(&course, &course.TempoMap, TimeSignatureChange(cursorBeat, newSignature));
 						else
 							context.Undo.Execute<Commands::UpdateTimeSignatureChange>(&course, &course.TempoMap, TimeSignatureChange(cursorBeat, newSignature));
@@ -2800,10 +2837,13 @@ namespace PeepoDrumKit
 						insertOrUpdateCursorSignatureChange(SignatureFromDuration(context.RangeSelection.GetDuration()).GetSimplified(4));
 					}
 					Gui::EndDisabled();
-					if (!disallowRemoveButton && signatureChangeAtCursor != nullptr && signatureChangeAtCursor->Beat == cursorBeat)
+					if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::ChangeTimeSignature) : course.TempoMap.Signature.TryFindExactAtBeat(cursorBeat) != nullptr))
 					{
 						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveTimeSignatureChange>(&course, &course.TempoMap, cursorBeat);
+						{
+							if (split) context.EditBranchCommand(cursorBeat, { Kind::ChangeTimeSignature }, true);
+							else context.Undo.Execute<Commands::RemoveTimeSignatureChange>(&course, &course.TempoMap, cursorBeat);
+						}
 					}
 					else
 					{
@@ -2821,11 +2861,12 @@ namespace PeepoDrumKit
 					Gui::PopID();
 				});
 
-				const ScrollChange* scrollChangeChangeAtCursor = course.ScrollChanges.TryFindLastAtBeat(cursorBeat);
+				const ScrollChange* scrollChangeChangeAtCursor = lane.ScrollChanges.TryFindLastAtBeat(cursorBeat);
 				const Complex scrollSpeedAtCursor = (scrollChangeChangeAtCursor != nullptr) ? scrollChangeChangeAtCursor->ScrollSpeed : FallbackEvent<ScrollChange>.ScrollSpeed;
 				auto insertOrUpdateCursorScrollSpeedChange = [&](Complex newScrollSpeed)
 				{
-					if (scrollChangeChangeAtCursor == nullptr || scrollChangeChangeAtCursor->BeatTime != cursorBeat)
+					if (local(Kind::ChangeScrollSpeed, [&](auto& p) { p.ChangeScrollSpeed.Value = newScrollSpeed; })) return;
+					if (!course.ScrollChanges.TryFindExactAtBeat(cursorBeat))
 						context.Undo.Execute<Commands::AddScrollChange>(&course, &course.ScrollChanges, ScrollChange { cursorBeat, newScrollSpeed });
 					else
 						context.Undo.Execute<Commands::UpdateScrollChange>(&course, &course.ScrollChanges, ScrollChange { cursorBeat, newScrollSpeed });
@@ -2863,10 +2904,13 @@ namespace PeepoDrumKit
 					});
 
 					Gui::PushID(&course.ScrollChanges);
-					if (!disallowRemoveButton && scrollChangeChangeAtCursor != nullptr && scrollChangeChangeAtCursor->BeatTime == cursorBeat)
+					if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::ChangeScrollSpeed) : course.ScrollChanges.TryFindExactAtBeat(cursorBeat) != nullptr))
 					{
 						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveScrollChange>(&course, &course.ScrollChanges, cursorBeat);
+						{
+							if (split) context.EditBranchCommand(cursorBeat, { Kind::ChangeScrollSpeed }, true);
+							else context.Undo.Execute<Commands::RemoveScrollChange>(&course, &course.ScrollChanges, cursorBeat);
+						}
 					}
 					else
 					{
@@ -2886,10 +2930,11 @@ namespace PeepoDrumKit
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_BAR_LINE_VISIBILITY"), [&]
 				{
-					const BarLineChange* barLineChangeAtCursor = course.BarLineChanges.TryFindLastAtBeat(cursorBeat);
+					const BarLineChange* barLineChangeAtCursor = lane.BarLineChanges.TryFindLastAtBeat(cursorBeat);
 					auto insertOrUpdateCursorBarLineChange = [&](i8 newVisibility)
 					{
-						if (barLineChangeAtCursor == nullptr || barLineChangeAtCursor->BeatTime != cursorBeat)
+						if (local(Kind::ChangeBarLine, [&](auto& p) { p.ChangeBarLine.Visible = newVisibility == 0; })) return;
+						if (!course.BarLineChanges.TryFindExactAtBeat(cursorBeat))
 							context.Undo.Execute<Commands::AddBarLineChange>(&course, &course.BarLineChanges, BarLineChange { cursorBeat, newVisibility == 0 });
 						else
 							context.Undo.Execute<Commands::UpdateBarLineChange>(&course, &course.BarLineChanges, BarLineChange { cursorBeat, newVisibility == 0 });
@@ -2902,10 +2947,13 @@ namespace PeepoDrumKit
 						insertOrUpdateCursorBarLineChange(v);
 
 					Gui::PushID(&course.BarLineChanges);
-					if (!disallowRemoveButton && barLineChangeAtCursor != nullptr && barLineChangeAtCursor->BeatTime == cursorBeat)
+					if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::ChangeBarLine) : course.BarLineChanges.TryFindExactAtBeat(cursorBeat) != nullptr))
 					{
 						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveBarLineChange>(&course, &course.BarLineChanges, cursorBeat);
+						{
+							if (split) context.EditBranchCommand(cursorBeat, { Kind::ChangeBarLine }, true);
+							else context.Undo.Execute<Commands::RemoveBarLineChange>(&course, &course.BarLineChanges, cursorBeat);
+						}
 					}
 					else
 					{
@@ -2926,15 +2974,21 @@ namespace PeepoDrumKit
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_GAME_TYPE"), [&]
 				{
 					auto& changes = course.GameTypeChanges;
-					const bool atCursor = changes.TryFindExactAtBeat(cursorBeat) != nullptr;
-					auto type = course.GameTypeAt(cursorBeat);
+					const bool atCursor = split ? context.HasBranchCommand(cursorBeat, Kind::ChangeGameType) : changes.TryFindExactAtBeat(cursorBeat) != nullptr;
+					auto type = lane.GameTypeAt(cursorBeat);
 					Gui::PushID(&changes);
 					Gui::BeginDisabled(disableEditingAtPlayCursor);
 					Gui::SetNextItemWidth(-1.0f);
 					const bool changed = GuiEnumLikeButtons("##GameType", &type, "Taiko", "Bongo");
 					const bool remove = atCursor && !disallowRemoveButton;
 					const bool clicked = Gui::Button(remove ? UI_WindowName("ACT_EVENT_REMOVE") : UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f });
-					if (clicked && remove)
+					if (split && (changed || clicked))
+					{
+						TJA::ParsedChartCommand command { Kind::ChangeGameType };
+						command.Param.ChangeGameType.Value = type;
+						context.EditBranchCommand(cursorBeat, command, clicked && remove);
+					}
+					else if (clicked && remove)
 						context.Undo.Execute<Commands::RemoveGameType>(&course, &changes, cursorBeat);
 					else if (changed || clicked)
 					{
@@ -2955,10 +3009,16 @@ namespace PeepoDrumKit
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_SCROLL_TYPE"), [&]
 				{
-						const ScrollType* ScrollTypeAtCursor = course.ScrollTypes.TryFindLastAtBeat(cursorBeat);
+						const ScrollType* ScrollTypeAtCursor = lane.ScrollTypes.TryFindLastAtBeat(cursorBeat);
 						auto insertOrUpdateCursorScrollType = [&](ScrollMethod newMethod)
 						{
-							if (ScrollTypeAtCursor == nullptr || ScrollTypeAtCursor->BeatTime != cursorBeat)
+							if (split)
+							{
+								const auto kind = newMethod == ScrollMethod::NMSCROLL ? Kind::NMScroll : newMethod == ScrollMethod::HBSCROLL ? Kind::HBScroll : Kind::BMScroll;
+								context.EditBranchCommand(cursorBeat, { kind }, false);
+								return;
+							}
+							if (!course.ScrollTypes.TryFindExactAtBeat(cursorBeat))
 								context.Undo.Execute<Commands::AddScrollType>(&course, &course.ScrollTypes, ScrollType{ cursorBeat, newMethod });
 							else
 								context.Undo.Execute<Commands::UpdateScrollType>(&course, &course.ScrollTypes, ScrollType{ cursorBeat, newMethod });
@@ -2970,10 +3030,13 @@ namespace PeepoDrumKit
 							insertOrUpdateCursorScrollType(v);
 
 						Gui::PushID(&course.ScrollTypes);
-						if (!disallowRemoveButton && ScrollTypeAtCursor != nullptr && ScrollTypeAtCursor->BeatTime == cursorBeat)
+						if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::NMScroll) : course.ScrollTypes.TryFindExactAtBeat(cursorBeat) != nullptr))
 						{
 							if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-								context.Undo.Execute<Commands::RemoveScrollType>(&course, &course.ScrollTypes, cursorBeat);
+							{
+								if (split) context.EditBranchCommand(cursorBeat, { Kind::NMScroll }, true);
+								else context.Undo.Execute<Commands::RemoveScrollType>(&course, &course.ScrollTypes, cursorBeat);
+							}
 						}
 						else
 						{
@@ -2991,11 +3054,12 @@ namespace PeepoDrumKit
 						Gui::PopID();
 				});
 
-				const HiSpeedChange* hiSpeedChangeChangeAtCursor = course.TempoMap.HiSpeed.TryFindLastAtBeat(cursorBeat);
+				const HiSpeedChange* hiSpeedChangeChangeAtCursor = lane.TempoMap.HiSpeed.TryFindLastAtBeat(cursorBeat);
 				const Complex hiSpeedAtCursor = (hiSpeedChangeChangeAtCursor != nullptr) ? hiSpeedChangeChangeAtCursor->HiSpeed : FallbackEvent<HiSpeedChange>.HiSpeed;
 				auto insertOrUpdateCursorHiSpeedChange = [&](Complex newHiSpeed)
 				{
-					if (hiSpeedChangeChangeAtCursor == nullptr || hiSpeedChangeChangeAtCursor->Beat != cursorBeat)
+					if (local(Kind::ChangeHiSpeed, [&](auto& p) { p.ChangeHiSpeed.Value = newHiSpeed; })) return;
+					if (!course.TempoMap.HiSpeed.TryFindExactAtBeat(cursorBeat))
 						context.Undo.Execute<Commands::AddHiSpeedChange>(&course, &course.TempoMap, HiSpeedChange{ cursorBeat, newHiSpeed });
 					else
 						context.Undo.Execute<Commands::UpdateHiSpeedChange>(&course, &course.TempoMap, HiSpeedChange{ cursorBeat, newHiSpeed });
@@ -3032,10 +3096,13 @@ namespace PeepoDrumKit
 					});
 
 					Gui::PushID(&course.TempoMap.HiSpeed);
-					if (!disallowRemoveButton && hiSpeedChangeChangeAtCursor != nullptr && hiSpeedChangeChangeAtCursor->Beat == cursorBeat)
+					if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::ChangeHiSpeed) : course.TempoMap.HiSpeed.TryFindExactAtBeat(cursorBeat) != nullptr))
 					{
 						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveHiSpeedChange>(&course, &course.TempoMap, cursorBeat);
+						{
+							if (split) context.EditBranchCommand(cursorBeat, { Kind::ChangeHiSpeed }, true);
+							else context.Undo.Execute<Commands::RemoveHiSpeedChange>(&course, &course.TempoMap, cursorBeat);
+						}
 					}
 					else
 					{
@@ -3053,12 +3120,13 @@ namespace PeepoDrumKit
 					Gui::PopID();
 				});
 
-				const JPOSScrollChange* JPOSScrollChangeAtCursor = course.JPOSScrollChanges.TryFindLastAtBeat(cursorBeat);
+				const JPOSScrollChange* JPOSScrollChangeAtCursor = lane.JPOSScrollChanges.TryFindLastAtBeat(cursorBeat);
 				const Complex JPOSScrollMoveAtCursor = (JPOSScrollChangeAtCursor != nullptr) ? JPOSScrollChangeAtCursor->Move : FallbackEvent<JPOSScrollChange>.Move;
 				const f32 JPOSScrollDurationAtCursor = (JPOSScrollChangeAtCursor != nullptr) ? JPOSScrollChangeAtCursor->Duration : FallbackEvent<JPOSScrollChange>.Duration;
 				auto insertOrUpdateCursorJPOSScrollChange = [&](Complex newMove, f32 newDuration)
 				{
-					if (JPOSScrollChangeAtCursor == nullptr || JPOSScrollChangeAtCursor->BeatTime != cursorBeat)
+					if (local(Kind::SetJPOSScroll, [&](auto& p) { p.ChangeJPOSScroll = { Time::FromSec(newDuration), newMove }; })) return;
+					if (!course.JPOSScrollChanges.TryFindExactAtBeat(cursorBeat))
 						context.Undo.Execute<Commands::AddJPOSScroll>(&course, &course.JPOSScrollChanges, JPOSScrollChange{ cursorBeat, newMove, newDuration });
 					else
 						context.Undo.Execute<Commands::UpdateJPOSScroll>(&course, &course.JPOSScrollChanges, JPOSScrollChange{ cursorBeat, newMove, newDuration });
@@ -3116,10 +3184,13 @@ namespace PeepoDrumKit
 						);
 					}
 					Gui::EndDisabled();
-					if (!disallowRemoveButton && JPOSScrollChangeAtCursor != nullptr && JPOSScrollChangeAtCursor->BeatTime == cursorBeat)
+					if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::SetJPOSScroll) : course.JPOSScrollChanges.TryFindExactAtBeat(cursorBeat) != nullptr))
 					{
 						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveJPOSScroll>(&course, &course.JPOSScrollChanges, cursorBeat);
+						{
+							if (split) context.EditBranchCommand(cursorBeat, { Kind::SetJPOSScroll }, true);
+							else context.Undo.Execute<Commands::RemoveJPOSScroll>(&course, &course.JPOSScrollChanges, cursorBeat);
+						}
 					}
 					else
 					{
@@ -3139,13 +3210,14 @@ namespace PeepoDrumKit
 					Gui::PopID();
 				});
 
-				const SuddenChange* SuddenChangeAtCursor = course.SuddenChanges.TryFindLastAtBeat(cursorBeat);
+				const SuddenChange* SuddenChangeAtCursor = lane.SuddenChanges.TryFindLastAtBeat(cursorBeat);
 				const Time SuddenAppearanceOffsetAtCursor = (SuddenChangeAtCursor != nullptr) ? SuddenChangeAtCursor->AppearanceOffset : FallbackEvent<SuddenChange>.AppearanceOffset;
 				const Time SuddenMovementOffsetAtCursor = (SuddenChangeAtCursor != nullptr) ? SuddenChangeAtCursor->MovementOffset : FallbackEvent<SuddenChange>.MovementOffset;
 				const b8 SuddenHideRollAtCursor = (SuddenChangeAtCursor != nullptr) ? SuddenChangeAtCursor->HideRoll : FallbackEvent<SuddenChange>.HideRoll;
 				auto insertOrUpdateCursorSudden = [&](Time newAppearanceOffset, Time newMovementOffset, b8 newHideRoll)
 				{
-					if (SuddenChangeAtCursor == nullptr || SuddenChangeAtCursor->BeatTime != cursorBeat)
+					if (local(Kind::SetSudden, [&](auto& p) { p.SetSudden = { newAppearanceOffset, newMovementOffset, newHideRoll }; })) return;
+					if (!course.SuddenChanges.TryFindExactAtBeat(cursorBeat))
 						context.Undo.Execute<Commands::AddSudden>(&course, &course.SuddenChanges, SuddenChange{ cursorBeat, newAppearanceOffset, newMovementOffset, newHideRoll });
 					else
 						context.Undo.Execute<Commands::UpdateSudden>(&course, &course.SuddenChanges, SuddenChange{ cursorBeat, newAppearanceOffset, newMovementOffset, newHideRoll });
@@ -3206,10 +3278,13 @@ namespace PeepoDrumKit
 					Gui::SetItemTooltip(UI_Str("EVENT_PROP_SUDDEN_HIDE_ROLL_TOOLTIPS"));
 
 					Gui::PushID(&course.SuddenChanges);
-					if (!disallowRemoveButton && SuddenChangeAtCursor != nullptr && SuddenChangeAtCursor->BeatTime == cursorBeat)
+					if (!disallowRemoveButton && (split ? context.HasBranchCommand(cursorBeat, Kind::SetSudden) : course.SuddenChanges.TryFindExactAtBeat(cursorBeat) != nullptr))
 					{
 						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveSudden>(&course, &course.SuddenChanges, cursorBeat);
+						{
+							if (split) context.EditBranchCommand(cursorBeat, { Kind::SetSudden }, true);
+							else context.Undo.Execute<Commands::RemoveSudden>(&course, &course.SuddenChanges, cursorBeat);
+						}
 					}
 					else
 					{
@@ -3229,7 +3304,7 @@ namespace PeepoDrumKit
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_GO_GO_TIME"), [&]
 				{
-					const GoGoRange* gogoRangeAtCursor = course.GoGoRanges.TryFindOverlappingBeat(cursorBeat, cursorBeat, false, true, true);
+					const GoGoRange* gogoRangeAtCursor = lane.GoGoRanges.TryFindOverlappingBeat(cursorBeat, cursorBeat, false, true, true);
 					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
 
 					Gui::PushID(&course.GoGoRanges);
@@ -3238,6 +3313,13 @@ namespace PeepoDrumKit
 					{
 						const Beat rangeSelectionMin = context.RangeSelection.GetMin();
 						const Beat rangeSelectionMax = context.RangeSelection.GetMax();
+						if (course.BranchAt(rangeSelectionMin))
+						{
+							context.EditBranchGoGo(rangeSelectionMin, rangeSelectionMax, false);
+							Gui::EndDisabled();
+							Gui::PopID();
+							return;
+						}
 						auto gogoIntersectsSelection = [&](const GoGoRange& gogo) { return (gogo.GetStart() < rangeSelectionMax) && (gogo.GetEnd() > rangeSelectionMin); };
 
 						// TODO: Try to shorten/move intersecting gogo ranges instead of removing them outright
@@ -3258,7 +3340,9 @@ namespace PeepoDrumKit
 					Gui::BeginDisabled(gogoRangeAtCursor == nullptr);
 					if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), vec2(-1.0f, 0.0f)))
 					{
-						if (gogoRangeAtCursor != nullptr)
+						if (gogoRangeAtCursor && course.BranchAt(gogoRangeAtCursor->BeatTime))
+							context.EditBranchGoGo(gogoRangeAtCursor->BeatTime, gogoRangeAtCursor->GetEnd(), true);
+						else if (gogoRangeAtCursor != nullptr)
 							context.Undo.Execute<Commands::RemoveGoGoRange>(&course, &course.GoGoRanges, gogoRangeAtCursor->BeatTime);
 					}
 					Gui::EndDisabled();
@@ -3269,6 +3353,8 @@ namespace PeepoDrumKit
 				Gui::Property::EndTable();
 			}
 		}
+
+		DrawBranchEvents(context, timeline);
 	}
 
 	static void ConvertAllLyricsToString(TimeSpace timeSpace, Time songOffset, const SortedTempoMap& tempoMap, const SortedLyricsList& in, std::string& out)
@@ -3326,7 +3412,7 @@ namespace PeepoDrumKit
 			if (!IsAllLyricsInputActiveThisFrame)
 			{
 				AllLyricsBuffer.clear();
-				ConvertAllLyricsToString(timeSpace, chart.SongOffset, context.ChartSelectedCourse->TempoMap, context.ChartSelectedCourse->Lyrics, AllLyricsBuffer);
+				ConvertAllLyricsToString(timeSpace, chart.SongOffset, context.ActiveLane().TempoMap, context.ActiveLane().Lyrics, AllLyricsBuffer);
 			}
 
 			// BUG: Made ImGuiInputTextFlags_ReadOnly for now to avoid round-trip time conversion error
@@ -3356,7 +3442,25 @@ namespace PeepoDrumKit
 			});
 
 			const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
-			const LyricChange* lyricChangeAtCursor = context.ChartSelectedCourse->Lyrics.TryFindLastAtBeat(cursorBeat);
+			const LyricChange* lyricChangeAtCursor = context.ActiveLane().Lyrics.TryFindLastAtBeat(cursorBeat);
+			auto editLine = [&](std::string text, bool remove)
+			{
+				if (course.BranchAt(cursorBeat) && !course.Lyrics.TryFindExactAtBeat(cursorBeat))
+				{
+					TJA::ParsedChartCommand cmd { TJA::ParsedChartCommandType::SetLyricLine };
+					cmd.Param.SetLyricLine.Value = std::move(text);
+					context.EditBranchCommand(cursorBeat, std::move(cmd), remove);
+				}
+				else if (remove)
+				{
+					if (course.Lyrics.TryFindExactAtBeat(cursorBeat))
+						context.Undo.Execute<Commands::RemoveLyricChange>(&course, &course.Lyrics, cursorBeat);
+				}
+				else if (course.Lyrics.TryFindExactAtBeat(cursorBeat))
+					context.Undo.Execute<Commands::UpdateLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, std::move(text) });
+				else
+					context.Undo.Execute<Commands::AddLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, std::move(text) });
+			};
 			Gui::BeginDisabled(cursorBeat < Beat::Zero());
 
 			static constexpr auto guiDoubleButton = [](cstr labelA, cstr labelB) -> i32
@@ -3378,11 +3482,7 @@ namespace PeepoDrumKit
 			{
 				std::string newLyricLine;
 				ConvertToEscapeSequences(LyricInputBuffer, newLyricLine, EscapeSequenceFlags::NewLines);
-
-				if (lyricChangeAtCursor == nullptr || lyricChangeAtCursor->BeatTime != cursorBeat)
-					context.Undo.Execute<Commands::AddLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, std::move(newLyricLine) });
-				else
-					context.Undo.Execute<Commands::UpdateLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, std::move(newLyricLine) });
+				editLine(std::move(newLyricLine), false);
 			}
 
 			// HACK: Workaround for ImGuiInputTextFlags_AutoSelectAll being ignored for multiline text inputs
@@ -3398,20 +3498,7 @@ namespace PeepoDrumKit
 			Gui::PushID(&course.Lyrics);
 			Gui::SetNextItemWidth(getInsertButtonWidth());
 			if (i32 clicked = guiDoubleButton(UI_Str("ACT_EVENT_CLEAR"), UI_Str("ACT_EVENT_REMOVE")); clicked > -1)
-			{
-				if (clicked == 0)
-				{
-					if (lyricChangeAtCursor == nullptr || lyricChangeAtCursor->BeatTime != cursorBeat)
-						context.Undo.Execute<Commands::AddLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, "" });
-					else
-						context.Undo.Execute<Commands::UpdateLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, "" });
-				}
-				else if (clicked == 1)
-				{
-					if (lyricChangeAtCursor != nullptr && lyricChangeAtCursor->BeatTime == cursorBeat)
-						context.Undo.Execute<Commands::RemoveLyricChange>(&course, &course.Lyrics, cursorBeat);
-				}
-			}
+				editLine({}, clicked == 1);
 			Gui::EndDisabled();
 
 			Gui::SetNextItemWidth(-1.0f);

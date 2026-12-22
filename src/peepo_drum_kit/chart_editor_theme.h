@@ -131,6 +131,9 @@ namespace PeepoDrumKit
 	inline u32 GameLaneBorderFocusedColor = 0xFF293730;
 	inline u32 GameLaneBorderColor = 0xFF000000;
 	inline u32 GameLaneBarLineColor = 0xBFDADADA;
+	// The same route tint overlays the regular background in both views.
+	inline constexpr u32 BranchLaneTint[] = { IM_COL32(135, 142, 150, 0), IM_COL32(11, 156, 255, 60), IM_COL32(255, 11, 202, 60) };
+	inline constexpr u32 UnreachableLaneTint = IM_COL32(212, 54, 55, 115);
 	inline u32 GameLaneContentBackgroundColor = 0xFF282828;
 	inline u32 GameLaneContentBackgroundColorGogo = 0x3C3838FF;
 	inline u32 GameLaneFooterBackgroundColor = 0xFF848484;

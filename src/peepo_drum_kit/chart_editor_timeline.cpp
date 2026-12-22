@@ -303,18 +303,21 @@ namespace PeepoDrumKit
 {
 	struct TimelineRowLayout
 	{
-		static constexpr TimelineRowType LastPinnedRow = TimelineRowType::Notes_Normal;
+		static constexpr TimelineRowType LastPinnedRow = TimelineRowType::Notes;
 		static constexpr size_t PinnedRowCount = EnumToIndex(LastPinnedRow) + 1;
 
-		// Only the normal branch uses the taller Notes row.
-		explicit TimelineRowLayout(const TimelineCamera& camera)
+		// The pinned row contains shared notes and the active route. Only the other two routes scroll.
+		explicit TimelineRowLayout(const TimelineCamera& camera, bool showBranches)
 			: Camera(camera), RowHeight(GuiScale(TimelineRowHeight) * camera.ZoomCurrent.y),
-			  NotesHeight(GuiScale(TimelineRowHeightNotes) * camera.ZoomCurrent.y) {}
+			  NotesHeight(GuiScale(TimelineRowHeightNotes) * camera.ZoomCurrent.y)
+		{
+			if (showBranches) ScrollingHeight += 2 * (NotesHeight + RowHeight);
+		}
 
 		const TimelineCamera& Camera;
 		f32 RowHeight, NotesHeight;
 		f32 PinnedHeight = (PinnedRowCount - 1) * RowHeight + NotesHeight;
-		f32 ScrollingHeight = (EnumCount<TimelineRowType> - PinnedRowCount) * RowHeight;
+		f32 ScrollingHeight = (EnumCount<TimelineRowType> - EnumToIndex(TimelineRowType::ScrollSpeed)) * RowHeight;
 
 		f32 MaxScroll(f32 contentHeight) const
 		{
@@ -352,16 +355,20 @@ namespace PeepoDrumKit
 	};
 
 	template <typename Func>
-	static void ForEachTimelineRow(const ChartTimeline& timeline, Func perRowFunc)
+	static void ForEachTimelineRow(const ChartTimeline& timeline, BranchType active, Func perRowFunc)
 	{
-		const TimelineRowLayout layout(timeline.Camera);
+		const TimelineRowLayout layout(timeline.Camera, timeline.ShowBranchRows);
 		const f32 contentHeight = timeline.Regions.Content.GetHeight();
 		f32 top = 0.0f;
 		for (TimelineRowType rowType = {}; rowType < TimelineRowType::Count; IncrementEnum(rowType))
 		{
+			if (rowType >= TimelineRowType::NoteBranches_First && rowType <= TimelineRowType::BranchAreas)
+			{
+				if (!timeline.ShowBranchRows || TimelineRowToBranchType(rowType) == active) continue;
+			}
 			const b8 pinned = rowType <= TimelineRowLayout::LastPinnedRow;
 			const f32 localY = pinned ? top : top - timeline.Camera.PositionCurrent.y;
-			const f32 height = rowType == TimelineRowType::Notes_Normal ? layout.NotesHeight : layout.RowHeight;
+			const f32 height = rowType >= TimelineRowType::Notes && rowType <= TimelineRowType::NoteBranches_Last ? layout.NotesHeight : layout.RowHeight;
 			const f32 clipTop = pinned ? 0.0f : layout.PinnedHeight;
 			const f32 clipBottom = pinned ? Min(layout.PinnedHeight, contentHeight) : contentHeight;
 			perRowFunc(ForEachRowData { rowType, localY, height, clipTop, clipBottom, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
@@ -370,9 +377,9 @@ namespace PeepoDrumKit
 	}
 
 	template <typename Func>
-	static void DrawVisibleTimelineRows(const ChartTimeline& timeline, const TimelineRegion& region, u32 separatorColor, Func drawRow)
+	static void DrawVisibleTimelineRows(const ChartTimeline& timeline, BranchType active, const TimelineRegion& region, u32 separatorColor, Func drawRow)
 	{
-		ForEachTimelineRow(timeline, [&](const ForEachRowData& row)
+		ForEachTimelineRow(timeline, active, [&](const ForEachRowData& row)
 		{
 			if (!row.IsVisible())
 				return;
@@ -438,7 +445,7 @@ namespace PeepoDrumKit
 		u32 gridLineIndex = 0;
 
 		const CourseBeatRange range = context.GetUsedBeatRangeFast();
-		const auto& tempoMap = context.ChartSelectedCourse->TempoMap;
+		const auto& tempoMap = context.ActiveLane().TempoMap;
 		tempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
 			const Time timeIt = tempoMap.BeatToTime(it.Beat);
@@ -551,11 +558,15 @@ namespace PeepoDrumKit
 		return NoteHitAnimationDuration + (animationIndex * (NoteHitAnimationDuration * noteCountAnimationFactor));
 	}
 
-	static void SetNotesWaveAnimationTimes(std::vector<Note>& notesToAnimate, i32 direction = +1)
+	static constexpr BranchType NoteRoute(GenericList list)
 	{
-		const i32 notesCount = static_cast<i32>(notesToAnimate.size());
-		for (i32 noteIndex = 0; noteIndex < notesCount; noteIndex++)
-			notesToAnimate[noteIndex].ClickAnimationTimeDuration = notesToAnimate[noteIndex].ClickAnimationTimeRemaining = GetNotesWaveAnimationTimeAtIndex(noteIndex, notesCount, direction);
+		return TimelineRowToBranchType(GenericListToTimelineRow(list));
+	}
+
+	static GenericList NoteListForRoute(BranchType route)
+	{
+		return route == BranchType::Expert ? GenericList::Notes_Expert :
+			route == BranchType::Master ? GenericList::Notes_Master : GenericList::Notes_Normal;
 	}
 
 	static void SetNotesWaveAnimationTimes(std::vector<GenericListStructWithType>& noteItemsToAnimate, i32 direction = +1)
@@ -763,7 +774,7 @@ namespace PeepoDrumKit
 		// parallax effect
 		const Rect contentRect = timeline.Regions.Content;
 		const f32 drawHeight = contentRect.GetHeight();
-		const f32 scrollYRange = TimelineRowLayout(timeline.Camera).MaxScroll(drawHeight);
+		const f32 scrollYRange = TimelineRowLayout(timeline.Camera, timeline.ShowBranchRows).MaxScroll(drawHeight);
 		const f32 shiftAmount = std::min(drawHeight / 4, scrollYRange / 4);
 		f32 drawOffsetY = (drawHeight - drawHeight) / 2;
 		if (scrollYRange > 0)
@@ -807,8 +818,124 @@ namespace PeepoDrumKit
 		Beat CursorBeatOnPlaybackStart;
 	};
 
+	// Normal also owns the common notes. Visit their original lists so drawing,
+	// box selection and dragging all address the same editable notes.
+	template <typename Func>
+	static void ForEachRowList(TimelineRowType row, BranchType active, Func visit)
+	{
+		const auto list = TimelineRowToGenericList(row);
+		if (list != GenericList::Count) visit(list);
+		if (row == TimelineRowType::Notes && active != BranchType::Normal)
+			visit(NoteListForRoute(active));
+	}
+
+	template <typename Func>
+	static void ForEachTimelineItemRow(const ChartTimeline& timeline, BranchType active, Func visit)
+	{
+		ForEachTimelineRow(timeline, active, [&](const ForEachRowData& row)
+		{
+			if (row.RowType == TimelineRowType::BranchAreas) visit(row, GenericList::Count);
+			else ForEachRowList(row.RowType, active, [&](GenericList list) { visit(row, list); });
+		});
+	}
+
+	static bool ApplySelection(ChartTimeline::BoxSelectionAction action, bool selected, bool inside)
+	{
+		using Action = ChartTimeline::BoxSelectionAction;
+		switch (action)
+		{
+		case Action::Clear: return inside;
+		case Action::Add: return selected || inside;
+		case Action::Sub: return selected && !inside;
+		case Action::XOR: return selected != inside;
+		}
+		return selected;
+	}
+
+	static bool IsNoteOnRow(const ChartContext& context, TimelineRowType row, BranchType source, Beat beat)
+	{
+		if (source != BranchType::Normal) return true;
+		if (context.ChartSelectedBranch == BranchType::Normal) return row == TimelineRowType::Notes;
+		return (row == TimelineRowType::Notes) == (context.ChartSelectedCourse->BranchAt(beat) == nullptr);
+	}
+
+	static void DrawBranchRow(const DrawTimelineContentItemRowParam& param, const ForEachRowData& row)
+	{
+		const auto& context = param.Context;
+		const auto& course = *context.ChartSelectedCourse;
+		const auto& timeline = param.Timeline;
+		auto* draw = param.DrawListContent;
+		auto x = [&](Beat at) { return timeline.Regions.Content.TL.x + timeline.Camera.TimeToLocalSpaceX(context.BeatToTime(at)); };
+		const float top = timeline.Regions.Content.TL.y + row.LocalY;
+		const float bottom = top + row.LocalHeight;
+		const float textY = top + (row.LocalHeight - Gui::GetFontSize()) * 0.5f;
+		const auto route = row.RowType == TimelineRowType::Notes ? context.ChartSelectedBranch : TimelineRowToBranchType(row.RowType);
+		using Kind = TJA::ParsedChartCommandType;
+		std::map<Beat, std::string> labels;
+		auto marker = [&](Beat at, Kind kind, std::string prefix)
+		{
+			if (kind != Kind::ResetAccuracyValues && kind != Kind::BranchLevelHold) return;
+			auto& label = labels[at];
+			if (!label.empty()) label += "  ";
+			label += prefix + (kind == Kind::ResetAccuracyValues ? "#SECTION" : "#LEVELHOLD");
+		};
+		const bool points = row.RowType == TimelineRowType::BranchCommands;
+		if (points)
+		{
+			for (const auto& [at, cmd] : course.ExtraCommands) marker(at, cmd.Type, "");
+			for (const auto& event : context.ActiveLane().SharedMarkers) marker(event.Display, event.Type, "");
+		}
+		for (size_t i = 0; i < course.Branches.size(); ++i)
+		{
+			const auto& area = course.Branches[i];
+			const float left = x(area.Start), right = x(area.End);
+			if (right < timeline.Regions.Content.TL.x - 1 || left > timeline.Regions.Content.BR.x) continue;
+			if (points)
+			{
+				if (area.Start == area.End) labels[area.Start] += BranchCaption(area);
+				for (const auto& cmd : area.Prefix) marker(area.Start, cmd.Type, "");
+				for (const auto& path : area.Paths)
+					for (const auto& [at, cmd] : path.Commands)
+						if (!SharedBranchEvent(cmd.Type)) marker(at, cmd.Type, std::string(BranchNames[EnumToIndex(path.Type)]) + " ");
+			}
+			else if (row.RowType == TimelineRowType::BranchAreas && left < right)
+			{
+				DrawTimelineGoGoTimeBackground(draw, vec2(left, top + 3), vec2(right, bottom - 2), area.ExpansionAnimationCurrent, area.IsSelected);
+				const auto caption = BranchCaption(area);
+				const float labelX = Max(left + GuiScale(12.0f), timeline.Regions.Content.TL.x + GuiScale(5.0f));
+				const float end = Min(right - GuiScale(5.0f), timeline.Regions.Content.BR.x);
+				if (labelX < end)
+				{
+					draw->PushClipRect(vec2(labelX, top + 3), vec2(end, bottom - 2), true);
+					Gui::AddTextWithDropShadow(draw, vec2(labelX, textY), TimelineItemTextColor, caption, TimelineItemTextColorShadow);
+					draw->PopClipRect();
+				}
+				if (timeline.Regions.Content.IsHovered && Gui::IsMouseHoveringRect(vec2(left, top), vec2(right, bottom)) && Gui::CalcTextSize(caption.c_str()).x > end - labelX)
+					Gui::SetTooltip("%s", caption.c_str());
+			}
+			else if (route != BranchType::Count && left < right)
+			{
+				const u32 color = area.Reachable(route) ? BranchLaneTint[EnumToIndex(route)] : UnreachableLaneTint;
+				draw->AddRectFilled(vec2(left, top), vec2(right, bottom - (row.RowType == TimelineRowType::Notes ? 3 : 1)), color);
+				if (const auto* path = area.Path(route); path && path->ShortBy > Beat::Zero())
+					draw->AddRectFilled(vec2(x(area.End - path->ShortBy), top), vec2(right, bottom), IM_COL32(38, 38, 38, 240));
+			}
+		}
+		for (auto it = labels.begin(); it != labels.end(); ++it)
+		{
+			const float left = x(it->first);
+			auto next = std::next(it);
+			const float right = next == labels.end() ? timeline.Regions.Content.BR.x : x(next->first);
+			if (left > timeline.Regions.Content.BR.x || right < timeline.Regions.Content.TL.x) continue;
+			draw->AddLine(vec2(left, top + 2), vec2(left, bottom - 2), IM_COL32(131, 207, 221, 245), 2);
+			draw->PushClipRect(vec2(left, top), vec2(right, bottom), true);
+			draw->AddText(vec2(left + 5, textY), IM_COL32(198, 231, 238, 255), it->second.c_str());
+			draw->PopClipRect();
+		}
+	}
+
 	template <typename T, TimelineRowType RowType>
-	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list)
+	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list, BranchType source = BranchType::Normal)
 	{
 		ChartTimeline& timeline = param.Timeline;
 		ChartContext& context = param.Context;
@@ -819,13 +946,10 @@ namespace PeepoDrumKit
 		// TODO: Do culling by first determining min/max visible beat times then use those to continue / break inside loop (although problematic with TimeOffset?)
 		if constexpr (std::is_same_v<T, Note>)
 		{
-			// TODO: Draw unselected branch notes grayed and at a slightly smaller scale (also nicely animate between selecting different branched!)
-
-			// TODO: It looks like there'll also have to be one scroll speed lane per branch type
-			//		 which means the scroll speed change line should probably extend all to the way down to its corresponding note lane (?)
-
+			const auto& lane = context.Preview(*context.ChartSelectedCourse, rowIt.RowType == TimelineRowType::Notes ? context.ChartSelectedBranch : source);
 			for (const Note& it : list)
 			{
+				if (!IsNoteOnRow(context, rowIt.RowType, source, it.BeatTime)) continue;
 				const Time startTime = context.BeatToTime(it.GetStart()) + it.TimeOffset;
 				const Time endTime = (it.BeatDuration > Beat::Zero()) ? context.BeatToTime(it.GetEnd()) + it.TimeOffset : startTime;
 				if (endTime < visibleTime.Min || startTime > visibleTime.Max)
@@ -836,7 +960,7 @@ namespace PeepoDrumKit
 				vec2 localTR = localTL;
 				vec2 localCenterEnd = localCenter;
 
-				const auto game = context.ChartSelectedCourse->GameTypeAt(it.BeatTime);
+				const auto game = lane.GameTypeAt(it.BeatTime);
 				if (it.BeatDuration > Beat::Zero())
 				{
 					localTR = vec2(timeline.Camera.TimeToLocalSpaceX(endTime), rowIt.LocalY);
@@ -864,12 +988,11 @@ namespace PeepoDrumKit
 				}
 			}
 
-			static constexpr BranchType branchForThisRow = TimelineRowToBranchType(RowType);
 			if (!timeline.TempDeletedNoteAnimationsBuffer.empty())
 			{
 				for (const auto& data : timeline.TempDeletedNoteAnimationsBuffer)
 				{
-					if (data.Branch != branchForThisRow)
+					if (data.Branch != source || !IsNoteOnRow(context, rowIt.RowType, source, data.OriginalNote.BeatTime))
 						continue;
 
 					const Time startTime = context.BeatToTime(data.OriginalNote.BeatTime) + data.OriginalNote.TimeOffset;
@@ -881,7 +1004,7 @@ namespace PeepoDrumKit
 					const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 
 					const f32 noteScaleFactor = ConvertRange(0.0f, NoteDeleteAnimationDuration, 1.0f, 0.0f, ClampBot(data.ElapsedTimeSec, 0.0f));
-					DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, data.OriginalNote.Type, context.ChartSelectedCourse->GameTypeAt(data.OriginalNote.BeatTime));
+					DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, data.OriginalNote.Type, context.ActiveLane().GameTypeAt(data.OriginalNote.BeatTime));
 					// TODO: Also animate duration fading out or "collapsing" some other way (?)
 				}
 			}
@@ -897,14 +1020,14 @@ namespace PeepoDrumKit
 			}
 
 			// NOTE: Long note placement preview
-			if (timeline.LongNotePlacement.IsActive && context.ChartSelectedBranch == branchForThisRow)
+			if (timeline.LongNotePlacement.IsActive && context.EditableBranch(timeline.LongNotePlacement.GetMin()) == source && IsNoteOnRow(context, rowIt.RowType, source, timeline.LongNotePlacement.GetMin()))
 			{
 				const Beat minBeatAfter = timeline.LongNotePlacement.GetMin(), maxBeat = timeline.LongNotePlacement.GetMax();
 				const vec2 localTL = vec2(timeline.Camera.TimeToLocalSpaceX(context.BeatToTime(minBeatAfter)), rowIt.LocalY);
 				const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 				const vec2 localTR = vec2(timeline.Camera.TimeToLocalSpaceX(context.BeatToTime(maxBeat)), rowIt.LocalY);
 				const vec2 localCenterEnd = localTR + vec2(0.0f, rowIt.LocalHeight * 0.5f);
-				const auto game = context.ChartSelectedCourse->GameTypeAt(minBeatAfter);
+				const auto game = context.ActiveLane().GameTypeAt(minBeatAfter);
 				DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), timeline.LongNotePlacement.NoteType, game, 0.7f);
 				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), 1.0f, timeline.LongNotePlacement.NoteType, game, 0.7f);
 
@@ -1004,12 +1127,12 @@ namespace PeepoDrumKit
 				{
 					[[maybe_unused]] char b[32]; std::string_view text; u32 lineColor = TimelineDefaultLineColor; u32 textColor = TimelineItemTextColor;
 					if constexpr (std::is_same_v<T, TempoChange>) {
-						auto signature = TimeSignatureOrDefault(context.ChartSelectedCourse->TempoMap.Signature.TryFindLastAtBeat(GetBeat(it)));
+						auto signature = TimeSignatureOrDefault(context.ActiveLane().TempoMap.Signature.TryFindLastAtBeat(GetBeat(it)));
 						text = std::string_view(b, sprintf_s(b, useCompactFormat ? "%.0f BPM" : "%g BPM", it.Tempo.BPM));
 						lineColor = (Sign(signature / it.Tempo.BPM) > 0) ? TimelineTempoChangeLineColor : TimelineTempoChangeNegativeDurationLineColor;
 					}
 					if constexpr (std::is_same_v<T, TimeSignatureChange>) {
-						auto tempo = TempoOrDefault(context.ChartSelectedCourse->TempoMap.Tempo.TryFindLastAtBeat(GetBeat(it)));
+						auto tempo = TempoOrDefault(context.ActiveLane().TempoMap.Tempo.TryFindLastAtBeat(GetBeat(it)));
 						text = std::string_view(b, sprintf_s(b, "%d/%d", it.Signature.Numerator, it.Signature.Denominator));
 						lineColor = (Sign(it.Signature / tempo.BPM) > 0) ? TimelineSignatureChangeLineColor : TimelineSignatureChangeNegativeDurationLineColor;
 						textColor = IsTimeSignatureSupported(it.Signature) ? TimelineItemTextColor : TimelineItemTextColorWarning;
@@ -1214,11 +1337,11 @@ namespace PeepoDrumKit
 			const i32 nLanes = size(context.ChartsCompared);
 			i32 iLane = -1;
 			for (auto it = cbegin(context.Chart.Courses); it != cend(context.Chart.Courses); ++it) {
-				const auto* course = it->get();
-				auto branch = BranchType::Normal;
-				if (!context.IsChartCompared(course, branch))
-					continue;
-				const b8 isFocusedLane = (context.CompareMode && course == context.ChartSelectedCourse && branch == context.ChartSelectedBranch);
+				auto* source = it->get();
+				const auto route = context.PreviewRoute(source);
+				if (!context.IsChartCompared(source, route)) continue;
+				auto* course = &context.Preview(*source, route);
+				const auto branch = BranchType::Normal;
 				++iLane;
 
 				for (const Note& note : course->GetNotes(branch))
@@ -1240,7 +1363,7 @@ namespace PeepoDrumKit
 			const Time cursorTimeOnPlaybackStart = context.CursorTimeOnPlaybackStart;
 			constexpr f64 startTolerance = 0.01;
 
-			context.ChartSelectedCourse->TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
+			context.ActiveLane().TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 			{
 				if (it.Beat >= cursorBeatEnd)
 					return ControlFlow::Break;
@@ -1249,7 +1372,7 @@ namespace PeepoDrumKit
 				const Time offsetBeatTime = (beatTime - futureOffset);
 
 				// Keep the playback-start click and all beats in the audio scheduling window.
-				if (const auto endTime = UniformBarEndTime(context.ChartSelectedCourse->TempoMap, it); endTime && *endTime >= beatTime)
+				if (const auto endTime = UniformBarEndTime(context.ActiveLane().TempoMap, it); endTime && *endTime >= beatTime)
 				{
 					const bool atStart = !metronome.HasOnPlaybackStartTimeBeenPlayed &&
 						(beatTime - cursorTimeOnPlaybackStart).Seconds <= startTolerance && (cursorTimeOnPlaybackStart - *endTime).Seconds <= startTolerance;
@@ -1285,6 +1408,7 @@ namespace PeepoDrumKit
 
 	void ChartTimeline::DrawGui(ChartContext& context, b8 hasGamePreviewFocus)
 	{
+		ShowBranchRows = !context.ChartSelectedCourse->Branches.empty();
 		UpdateInputAtStartOfFrame(context, hasGamePreviewFocus);
 		UpdateAllAnimationsAfterUserInput(context);
 		if (QuantizeConflictTimeRemaining > 0.0f)
@@ -1304,7 +1428,7 @@ namespace PeepoDrumKit
 
 		const f32 scrollbarXHeight = Gui::GetStyle().ScrollbarSize * 3.0f;
 		Regions.Window.Rect() = Rect::FromTLSize(Gui::GetCursorScreenPos(), Gui::GetContentRegionAvail());
-		const TimelineRowLayout layout(Camera);
+		const TimelineRowLayout layout(Camera, ShowBranchRows);
 		const f32 contentHeight = Max(0.0f, Regions.Window.GetHeight() - sidebarHeight - scrollbarXHeight);
 		const f32 maxScroll = layout.MaxScroll(contentHeight);
 		const f32 scrollbarYWidth = maxScroll > 0.0f ? Gui::GetStyle().ScrollbarSize : 0.0f;
@@ -1400,12 +1524,12 @@ namespace PeepoDrumKit
 	void ChartTimeline::PlayNoteSoundAndHitAnimationsAtBeat(ChartContext& context, Beat cursorBeat)
 	{
 		b8 soundHasBeenPlayed = false;
-		for (Note& note : context.ChartSelectedCourse->GetNotes(context.ChartSelectedBranch))
+		for (Note& note : context.ChartSelectedCourse->GetNotes(context.EditableBranch(cursorBeat)))
 		{
 			if (note.BeatTime == cursorBeat)
 			{
 				note.ClickAnimationTimeRemaining = note.ClickAnimationTimeDuration = NoteHitAnimationDuration;
-				if (!soundHasBeenPlayed) { PlaySoundEffectTypeForNoteType(context, note.Type, context.ChartSelectedCourse->GameTypeAt(note.BeatTime)); soundHasBeenPlayed = true; }
+				if (!soundHasBeenPlayed) { PlaySoundEffectTypeForNoteType(context, note.Type, context.ActiveLane().GameTypeAt(note.BeatTime)); soundHasBeenPlayed = true; }
 			}
 		}
 	}
@@ -1629,6 +1753,7 @@ namespace PeepoDrumKit
 			if (!valid) out.clear();
 			return out;
 		};
+		const bool deletingAreas = action == ClipboardAction::Delete && context.ChartSelectedCourse->HasSelectedBranches();
 		std::vector<size_t> indices;
 		auto copyAllSelectedItems = [&](const ChartCourse& course) -> std::vector<GenericListStructWithType>
 		{
@@ -1639,6 +1764,8 @@ namespace PeepoDrumKit
 				out.reserve(selectionCount);
 				ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it)
 				{
+					// RemoveBranches already owns the two alternate note lists in its undo action.
+					if (deletingAreas && (it.List == GenericList::Notes_Expert || it.List == GenericList::Notes_Master)) return;
 					if (action != ClipboardAction::Copy) indices.push_back(it.Index);
 					auto& itemValue = out.emplace_back();
 					itemValue.List = it.List;
@@ -1668,7 +1795,7 @@ namespace PeepoDrumKit
 					if (IsNotesList(item.List))
 					{
 						TempDeletedNoteAnimationsBuffer.push_back(
-							DeletedNoteAnimation { item.Value.POD.Note, context.ChartSelectedBranch, ConvertRange(0.0f, static_cast<f32>(selectedItems.size()), 0.0f, -0.08f, static_cast<f32>(selectedNoteIndex)) });
+							DeletedNoteAnimation { item.Value.POD.Note, NoteRoute(item.List), ConvertRange(0.0f, static_cast<f32>(selectedItems.size()), 0.0f, -0.08f, static_cast<f32>(selectedNoteIndex)) });
 						selectedNoteIndex++;
 					}
 				}
@@ -1691,7 +1818,11 @@ namespace PeepoDrumKit
 			if (!clipboardItems.empty())
 			{
 				const Beat baseBeat = FloorBeatToCurrentGrid(context.GetCursorBeat()) - findBaseBeat(clipboardItems);
-				for (auto& item : clipboardItems) { SetBeat(GetBeat(item) + baseBeat, item); }
+				for (auto& item : clipboardItems)
+				{
+					SetBeat(GetBeat(item) + baseBeat, item);
+					if (IsNotesList(item.List)) item.List = NoteListForRoute(context.EditableBranch(GetBeat(item)));
+				}
 
 				// Preserve the text order of commands at the same beat. Each accepted
 				// insertion shifts later positions in the same row by one.
@@ -1702,10 +1833,17 @@ namespace PeepoDrumKit
 				GenericList previousList = GenericList::Count;
 				Beat previousStart{}, previousEnd{};
 				size_t inserted = 0;
+				std::vector<GenericListStructWithType> localItems;
 				indices.reserve(clipboardItems.size());
 				erase_remove_if(clipboardItems, [&](const GenericListStructWithType& item)
 				{
 					const Beat start = GetBeat(item), end = start + GetBeatDuration(item);
+					if (IsNotesList(item.List) && !course.CanPlaceNote(NoteRoute(item.List), start, end)) return true;
+					if (!IsNotesList(item.List) && course.BranchAt(start))
+					{
+						localItems.push_back(item);
+						return true;
+					}
 					const bool strict = ListIsStartAfterLastEndRequired(item.List);
 					if (start < Beat::Zero() || start.IsOpenEnd() || end < start)
 						return true;
@@ -1726,30 +1864,35 @@ namespace PeepoDrumKit
 					}, true, course);
 				});
 
+				std::unique_ptr<Undo::Command> paste;
 				if (!clipboardItems.empty())
 				{
 					SetNotesWaveAnimationTimes(clipboardItems, +1);
 
 					b8 isFirstNote = true;
 					for (const auto& item : clipboardItems)
-						if (isFirstNote && IsNotesList(item.List)) { PlaySoundEffectTypeForNoteType(context, item.Value.POD.Note.Type, course.GameTypeAt(item.Value.POD.Note.BeatTime)); isFirstNote = false; }
+						if (isFirstNote && IsNotesList(item.List)) { PlaySoundEffectTypeForNoteType(context, item.Value.POD.Note.Type, context.ActiveLane().GameTypeAt(item.Value.POD.Note.BeatTime)); isFirstNote = false; }
 
-					context.Undo.Execute<Commands::ClipboardEdit>(&course, action, std::move(clipboardItems), std::move(indices));
+					paste = std::make_unique<Commands::ClipboardEdit>(&course, action, std::move(clipboardItems), std::move(indices));
 				}
+				context.InsertBranchEvents(localItems, std::move(paste));
 			}
 		} break;
 		case ClipboardAction::Delete:
 		{
+			std::unique_ptr<Undo::Command> remove;
 			if (auto selectedItems = copyAllSelectedItems(course); !selectedItems.empty())
 			{
 				for (const auto& item : selectedItems)
 				{
 					if (IsNotesList(item.List))
-						TempDeletedNoteAnimationsBuffer.push_back(DeletedNoteAnimation { item.Value.POD.Note, context.ChartSelectedBranch, 0.0f });
+						TempDeletedNoteAnimationsBuffer.push_back(DeletedNoteAnimation { item.Value.POD.Note, NoteRoute(item.List), 0.0f });
 				}
 
-				context.Undo.Execute<Commands::ClipboardEdit>(&course, action, std::move(selectedItems), std::move(indices));
+				remove = std::make_unique<Commands::ClipboardEdit>(&course, action, std::move(selectedItems), std::move(indices));
 			}
+			if (deletingAreas) context.RemoveBranches(SIZE_MAX, std::move(remove));
+			else if (remove) context.Undo.TryMergeOrExecute(std::move(remove));
 		} break;
 		default: { assert(false); } break;
 		}
@@ -1758,6 +1901,22 @@ namespace PeepoDrumKit
 	void ChartTimeline::ExecuteSelectionAction(ChartContext& context, SelectionAction action, const SelectionActionParam& param)
 	{
 		ChartCourse& course = *context.ChartSelectedCourse;
+		for (auto& area : course.Branches)
+		{
+			if (area.Start == area.End && action != SelectionAction::UnselectAll) continue;
+			switch (action)
+			{
+			case SelectionAction::SelectAll: area.IsSelected = true; break;
+			case SelectionAction::UnselectAll: area.IsSelected = false; break;
+			case SelectionAction::InvertAll: area.IsSelected = !area.IsSelected; break;
+			case SelectionAction::SelectToEnd: if (area.Start >= context.GetCursorBeat()) area.IsSelected = true; break;
+			case SelectionAction::SelectAllWithinRangeSelection:
+				if (context.RangeSelection.IsActiveAndHasEnd() && area.Start < context.RangeSelection.GetMax() && area.End > context.RangeSelection.GetMin())
+					area.IsSelected = true;
+				break;
+			default: break;
+			}
+		}
 		switch (action)
 		{
 		default: { assert(false); } break;
@@ -2152,6 +2311,7 @@ namespace PeepoDrumKit
 			if (item.List == GenericList::SignatureChanges && !IsTimeSignatureSupported(item.Value.POD.Signature.Signature)) return true;
 			const Beat end = start + GetBeatDuration(item);
 			if ((item.List == GenericList::GoGoRanges || (IsNotesList(item.List) && IsLongNote(item.Value.POD.Note.Type))) && end <= start) return true;
+			if (IsNotesList(item.List) && !course.CanPlaceNote(NoteRoute(item.List), start, end)) return true;
 			if (row.Overlaps(item.List, start, end))
 				return true;
 			row.Destinations.emplace(start, end);
@@ -2204,7 +2364,7 @@ namespace PeepoDrumKit
 				return false;
 			}
 			QuantizeConflictTimeRemaining = 0.0f;
-			for (const auto& it : added) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type, course.GameTypeAt(it.Value.POD.Note.BeatTime)); break; }
+			for (const auto& it : added) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type, context.ActiveLane().GameTypeAt(it.Value.POD.Note.BeatTime)); break; }
 			return true;
 		};
 		switch (action)
@@ -2234,7 +2394,7 @@ namespace PeepoDrumKit
 					}
 				}
 
-				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, course.GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
+				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, context.ActiveLane().GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
 				context.Undo.Execute<Commands::ChangeMultipleNoteTypes_FlipTypes>(&course, &notes, std::move(noteTypesToChange));
 				context.Undo.DisallowMergeForLastCommand();
 			}
@@ -2245,7 +2405,7 @@ namespace PeepoDrumKit
 			{
 				size_t selectedNoteCount = 0;
 				SortedNotesList& notes = context.ChartSelectedCourse->GetNotes(branch);
-				for (const Note& note : notes) { if (note.IsSelected && course.GameTypeAt(note.BeatTime) == TJA::GameType::Taiko) selectedNoteCount++; }
+				for (const Note& note : notes) { if (note.IsSelected && context.ActiveLane().GameTypeAt(note.BeatTime) == TJA::GameType::Taiko) selectedNoteCount++; }
 				if (selectedNoteCount <= 0)
 					continue;
 
@@ -2254,7 +2414,7 @@ namespace PeepoDrumKit
 
 				for (Note& note : notes)
 				{
-					if (note.IsSelected && course.GameTypeAt(note.BeatTime) == TJA::GameType::Taiko)
+					if (note.IsSelected && context.ActiveLane().GameTypeAt(note.BeatTime) == TJA::GameType::Taiko)
 					{
 						auto& data = noteTypesToChange.emplace_back();
 						data.Index = ArrayItToIndex(&note, &notes[0]);
@@ -2263,7 +2423,7 @@ namespace PeepoDrumKit
 					}
 				}
 
-				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, course.GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
+				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, context.ActiveLane().GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
 				context.Undo.Execute<Commands::ChangeMultipleNoteTypes_ToggleSizes>(&course, &notes, std::move(noteTypesToChange));
 				context.Undo.DisallowMergeForLastCommand();
 			}
@@ -2758,12 +2918,11 @@ namespace PeepoDrumKit
 				if (selectedItemCount > 0 && Regions.Content.IsHovered && SelectedItemDrag.ActiveTarget == EDragTarget::None)
 				{
 					const f32 mouseY = ScreenToLocalSpace(MousePosThisFrame).y;
-					ForEachTimelineRow(*this, [&](const ForEachRowData& rowIt)
+					ForEachTimelineItemRow(*this, context.ChartSelectedBranch, [&](const ForEachRowData& rowIt, GenericList list)
 					{
-						if (!rowIt.IsVisible() || mouseY < rowIt.ClipTop || mouseY >= rowIt.ClipBottom)
+						if (list == GenericList::Count || !rowIt.IsVisible() || mouseY < rowIt.ClipTop || mouseY >= rowIt.ClipBottom)
 							return;
 
-						const GenericList list = TimelineRowToGenericList(rowIt.RowType);
 						const b8 isNotesRow = IsNotesList(list);
 
 						const Rect screenRowRect = Rect(LocalToScreenSpace(vec2(0.0f, rowIt.LocalY)), LocalToScreenSpace(vec2(Regions.Content.GetWidth(), rowIt.LocalY + rowIt.LocalHeight)));
@@ -2771,6 +2930,7 @@ namespace PeepoDrumKit
 
 						for (size_t i = 0; i < GetGenericListCount(selectedCourse, list); i++)
 						{
+							if (isNotesRow && !IsNoteOnRow(context, rowIt.RowType, NoteRoute(list), GetBeat(selectedCourse, list, i))) continue;
 							b8 isSelected {};
 							if (TryGet<GenericMember::B8_IsSelected>(selectedCourse, list, i, isSelected) && isSelected)
 							{
@@ -2843,7 +3003,7 @@ namespace PeepoDrumKit
 				if (SelectedItemDrag.ActiveTarget != EDragTarget::None)
 				{
 					auto itemSelected = [&](GenericList list, size_t i) constexpr { return GetOrEmpty<GenericMember::B8_IsSelected>(selectedCourse, list, i); };
-					auto itemStart = [&](GenericList list, size_t i) constexpr { return GetOrEmpty<GenericMember::Beat_Start>(selectedCourse, list, i); };
+					auto itemStart = [&](GenericList list, size_t i) constexpr { return GetBeat(selectedCourse, list, i); };
 					auto itemDuration = [&](GenericList list, size_t i) constexpr { return GetOrEmpty<GenericMember::Beat_Duration>(selectedCourse, list, i); };
 					auto itemHasDuration = [&](GenericList list, size_t i) constexpr { Beat v = {}; return TryGet<GenericMember::Beat_Duration>(selectedCourse, list, i, v); };
 					auto itemCanEditDuration = [&](GenericList list, size_t i) constexpr { return IsNotesList(list) ? itemDuration(list, i) > Beat::Zero() : itemHasDuration(list, i); };
@@ -2858,6 +3018,17 @@ namespace PeepoDrumKit
 						//		but definitely annoying and a bit confusing
 						// => ensure last head < next head (existing last head == next head is kept)
 						// TODO: Rework LyricChange to be Beat+Duration based to avoid the problem all together and also simplify the rest of the code
+						if (IsNotesList(list))
+						{
+							const auto route = NoteRoute(list);
+							for (i32 i = 0; i < listCount; ++i)
+							{
+								if (!itemSelected(list, i)) continue;
+								const Beat start = itemStart(list, i);
+								if (!selectedCourse.CanPlaceNote(route, tailOnly ? start : start + beatIncrement, start + itemDuration(list, i) + beatIncrement))
+									return false;
+							}
+						}
 						const b8 requireStartAfterLastEnd = ListIsStartAfterLastEndRequired(list);
 						auto IsOverlapLess = GetCheckNoOverlappingBeat(requireStartAfterLastEnd, true);
 
@@ -2946,7 +3117,7 @@ namespace PeepoDrumKit
 							SelectedItemDrag.BeatDistanceMovedSoFar -= dragBeatIncrement;
 
 							auto& notes = selectedCourse.GetNotes(context.ChartSelectedBranch);
-							if (allSelectedItemsAreNotes)
+							if (allSelectedItemsAreNotes && selectedCourse.Branches.empty())
 							{
 								std::vector<Commands::ChangeMultipleNoteBeats::Data> noteBeatsToChange;
 								noteBeatsToChange.reserve(selectedItemCount);
@@ -3021,6 +3192,32 @@ namespace PeepoDrumKit
 				const Time timeAtMouseX = Camera.LocalSpaceXToTime(ScreenToLocalSpace(MousePosThisFrame).x);
 				const Beat newCursorBeat = FloorBeatToCurrentGrid(context.TimeToBeat(timeAtMouseX));
 
+				const float mouseY = ScreenToLocalSpace(MousePosThisFrame).y;
+				ForEachTimelineRow(*this, context.ChartSelectedBranch, [&](const ForEachRowData& row)
+				{
+					if (!row.IsVisible() || mouseY < Max(row.LocalY, row.ClipTop) || mouseY >= Min(row.LocalY + row.LocalHeight, row.ClipBottom)) return;
+					if (row.RowType == TimelineRowType::BranchCommands || row.RowType == TimelineRowType::BranchAreas)
+					{
+						auto& course = *context.ChartSelectedCourse;
+						const bool points = row.RowType == TimelineRowType::BranchCommands;
+						const Beat at = context.TimeToBeat(timeAtMouseX);
+						auto hit = [&](const BranchRange& area) { return points ? area.Start == area.End && area.Start == newCursorBeat : area.Contains(at); };
+						context.BranchMessage.clear();
+						if (points && std::none_of(course.Branches.begin(), course.Branches.end(), hit))
+						{
+							context.OpenBranchEvents();
+							return;
+						}
+						const auto action = GetBoxSelectionAction(Gui::GetIO());
+						if (action == BoxSelectionAction::Clear)
+							ForEachSelectedChartItem(course, [&](const auto& item) { SetIsSelected(false, item, course); });
+						for (auto& area : course.Branches)
+							area.IsSelected = ApplySelection(action, area.IsSelected, hit(area));
+						context.FocusBranchInspector = course.HasSelectedBranches();
+					}
+					else if (const auto type = TimelineRowToBranchType(row.RowType); type < BranchType::Count)
+						context.SetSelectedChart(context.ChartSelectedCourse, type);
+				});
 				context.SetCursorBeat(newCursorBeat);
 				PlayNoteSoundAndHitAnimationsAtBeat(context, newCursorBeat);
 
@@ -3293,29 +3490,28 @@ namespace PeepoDrumKit
 				if (Gui::IsAnyPressed(inputBinding, false, InputModifierBehavior::Relaxed))
 				{
 					ChartCourse& course = *context.ChartSelectedCourse;
-					SortedNotesList& notes = course.GetNotes(context.ChartSelectedBranch);
-
 					if (Gui::GetIO().KeyShift && context.RangeSelection.IsActiveAndHasEnd())
 					{
 						const Beat first = RoundBeatToCurrentGrid(context.RangeSelection.GetMin());
 						const Beat last = RoundBeatToCurrentGrid(context.RangeSelection.GetMax());
 						const Beat beatPerNote = GetGridBeatSnap(CurrentGridBarDivision);
-						std::vector<Note> newNotesToAdd;
-						for (Beat beatForThisNote = first; beatForThisNote <= last; beatForThisNote += beatPerNote)
+						std::vector<GenericListStructWithType> newNotesToAdd;
+						for (Beat beat = first; beat <= last; beat += beatPerNote)
 						{
-							if (notes.TryFindOverlappingBeat(beatForThisNote, beatForThisNote) == nullptr)
-							{
-								Note& newNote = newNotesToAdd.emplace_back();
-								newNote.BeatTime = beatForThisNote;
-								newNote.Type = noteTypeToInsert;
-							}
+							const auto route = context.EditableBranch(beat);
+							if (!course.CanPlaceNote(route, beat, beat) || course.GetNotes(route).TryFindOverlappingBeat(beat, beat)) continue;
+							auto& item = newNotesToAdd.emplace_back();
+							item.List = NoteListForRoute(route);
+							item.Value.POD.Note = {};
+							item.Value.POD.Note.BeatTime = beat;
+							item.Value.POD.Note.Type = noteTypeToInsert;
 						}
 
 						if (!newNotesToAdd.empty())
 						{
 							SetNotesWaveAnimationTimes(newNotesToAdd, (context.RangeSelection.Start < context.RangeSelection.End) ? +1 : -1);
-							PlaySoundEffectTypeForNoteType(context, newNotesToAdd.front().Type, course.GameTypeAt(newNotesToAdd.front().BeatTime));
-							context.Undo.Execute<Commands::AddMultipleNotes>(&course, &notes, std::move(newNotesToAdd));
+							PlaySoundEffectTypeForNoteType(context, noteTypeToInsert, context.ActiveLane().GameTypeAt(GetBeat(newNotesToAdd.front())));
+							context.Undo.Execute<Commands::AddMultipleGenericItems>(&course, std::move(newNotesToAdd));
 						}
 					}
 					else
@@ -3323,11 +3519,14 @@ namespace PeepoDrumKit
 						const b8 isPlayback = context.GetIsPlayback();
 						const Beat cursorBeat = isPlayback ? RoundBeatToCurrentGrid(context.GetCursorBeat()) : FloorBeatToCurrentGrid(context.GetCursorBeat());
 
+						const auto route = context.EditableBranch(cursorBeat);
+						if (!course.CanPlaceNote(route, cursorBeat, cursorBeat)) return false;
+						auto& notes = course.GetNotes(route);
 						Note* existingNoteAtCursor = notes.TryFindOverlappingBeat(cursorBeat, cursorBeat);
 						if (existingNoteAtCursor != nullptr)
 						{
 							const auto existingType = existingNoteAtCursor->Type;
-							const auto game = course.GameTypeAt(existingNoteAtCursor->BeatTime);
+							const auto game = context.ActiveLane().GameTypeAt(existingNoteAtCursor->BeatTime);
 							if (existingNoteAtCursor->BeatTime == cursorBeat)
 							{
 								existingNoteAtCursor->ClickAnimationTimeRemaining = existingNoteAtCursor->ClickAnimationTimeDuration = NoteHitAnimationDuration;
@@ -3338,7 +3537,7 @@ namespace PeepoDrumKit
 										: ToSmallNote(existingNoteAtCursor->Type) == ToSmallNote(noteTypeToInsert);
 									if (sameHit || existingNoteAtCursor->BeatDuration > Beat::Zero())
 									{
-										TempDeletedNoteAnimationsBuffer.push_back(DeletedNoteAnimation { *existingNoteAtCursor, context.ChartSelectedBranch, 0.0f });
+										TempDeletedNoteAnimationsBuffer.push_back(DeletedNoteAnimation { *existingNoteAtCursor, route, 0.0f });
 										context.Undo.Execute<Commands::RemoveSingleNote>(&course, &notes, *existingNoteAtCursor);
 									}
 									else
@@ -3357,7 +3556,7 @@ namespace PeepoDrumKit
 							newNote.Type = noteTypeToInsert;
 							newNote.ClickAnimationTimeRemaining = newNote.ClickAnimationTimeDuration = NoteHitAnimationDuration;
 							context.Undo.Execute<Commands::AddSingleNote>(&course, &notes, newNote);
-							PlaySoundEffectTypeForNoteType(context, noteTypeToInsert, course.GameTypeAt(cursorBeat));
+							PlaySoundEffectTypeForNoteType(context, noteTypeToInsert, context.ActiveLane().GameTypeAt(cursorBeat));
 						}
 					}
 					return true;
@@ -3387,7 +3586,7 @@ namespace PeepoDrumKit
 					{
 						LongNotePlacement.IsActive = true;
 						LongNotePlacement.CursorBeatHead = cursorBeat;
-						PlaySoundEffectTypeForNoteType(context, LongNotePlacement.NoteType, context.ChartSelectedCourse->GameTypeAt(cursorBeat));
+						PlaySoundEffectTypeForNoteType(context, LongNotePlacement.NoteType, context.ActiveLane().GameTypeAt(cursorBeat));
 					}
 					LongNotePlacement.CursorBeatTail = cursorBeat;
 				}
@@ -3400,14 +3599,17 @@ namespace PeepoDrumKit
 			auto placeLongNoteOnBindingRelease = [this, &context](NoteType longNoteType)
 			{
 				ChartCourse& course = *context.ChartSelectedCourse;
-				SortedNotesList& notes = course.GetNotes(context.ChartSelectedBranch);
 				const Beat minBeatAfter = LongNotePlacement.GetMin();
 				const Beat maxBeat = LongNotePlacement.GetMax();
+				const auto route = context.EditableBranch(minBeatAfter);
+				if (!course.CanPlaceNote(route, minBeatAfter, maxBeat)) return;
+				auto& notes = course.GetNotes(route);
 
 				std::vector<Note> notesToRemove;
 				for (const Note& existingNote : notes)
 				{
-					if (existingNote.GetStart() <= maxBeat && minBeatAfter <= existingNote.GetEnd())
+					if (existingNote.GetStart() <= maxBeat && minBeatAfter <= existingNote.GetEnd() &&
+						course.BranchAt(existingNote.GetStart()) == course.BranchAt(minBeatAfter))
 						notesToRemove.push_back(existingNote);
 				}
 
@@ -3419,7 +3621,7 @@ namespace PeepoDrumKit
 				newLongNote.ClickAnimationTimeRemaining = newLongNote.ClickAnimationTimeDuration = NoteHitAnimationDuration;
 				context.Undo.Execute<Commands::AddSingleLongNote>(&course, &notes, newLongNote, std::move(notesToRemove));
 
-				PlaySoundEffectTypeForNoteType(context, longNoteType, course.GameTypeAt(minBeatAfter));
+				PlaySoundEffectTypeForNoteType(context, longNoteType, context.ActiveLane().GameTypeAt(minBeatAfter));
 			};
 
 			const b8 activeFocusedAndHasLength = hasTimelineOrGamePreviewFocus && LongNotePlacement.IsActive && (LongNotePlacement.CursorBeatHead != LongNotePlacement.CursorBeatTail);
@@ -3477,7 +3679,7 @@ namespace PeepoDrumKit
 
 		// NOTE: Mouse selection box
 		{
-			const TimelineRowLayout layout(Camera);
+			const TimelineRowLayout layout(Camera, ShowBranchRows);
 			if (Regions.Content.IsHovered && Gui::IsMouseClicked(ImGuiMouseButton_Right))
 			{
 				BoxSelection.IsActive = true;
@@ -3513,15 +3715,14 @@ namespace PeepoDrumKit
 						const Beat selectionBeatMin = context.TimeToBeat(selectionTimeMin);
 						const Beat selectionBeatMax = context.TimeToBeat(selectionTimeMax);
 
-						ForEachTimelineRow(*this, [&](const ForEachRowData& rowIt)
+						ForEachTimelineItemRow(*this, context.ChartSelectedBranch, [&](const ForEachRowData& rowIt, GenericList list)
 						{
-							const GenericList list = TimelineRowToGenericList(rowIt.RowType);
 							const b8 isNotesRow = IsNotesList(list);
 
 							enum class XIntersectionTest : u8 { Tips, Full };
 							enum class YIntersectionTest : u8 { Center, FullRow };
 							const XIntersectionTest xIntersectionTest = IsNotesList(list) ? XIntersectionTest::Tips : XIntersectionTest::Full;
-							const YIntersectionTest yIntersectionTest = (list == GenericList::GoGoRanges || list == GenericList::Lyrics || list == GenericList::JPOSScroll) ?
+							const YIntersectionTest yIntersectionTest = (rowIt.RowType == TimelineRowType::BranchAreas || list == GenericList::GoGoRanges || list == GenericList::Lyrics || list == GenericList::JPOSScroll) ?
 								YIntersectionTest::FullRow
 								: YIntersectionTest::Center;
 
@@ -3533,6 +3734,16 @@ namespace PeepoDrumKit
 								? (top <= center && center <= bottom)
 								: (rowIt.LocalY < bottom && rowIt.LocalY + rowIt.LocalHeight > top));
 
+							if (rowIt.RowType == TimelineRowType::BranchAreas)
+							{
+								for (auto& area : context.ChartSelectedCourse->Branches)
+								{
+									const bool inside = isYInsideSelectionBox && area.Start < area.End && area.Start < selectionBeatMax && area.End > selectionBeatMin;
+									area.IsSelected = ApplySelection(BoxSelection.Action, area.IsSelected, inside);
+								}
+								if (isYInsideSelectionBox && context.ChartSelectedCourse->HasSelectedBranches()) context.FocusBranchInspector = true;
+								return;
+							}
 							for (size_t i = 0; i < GetGenericListCount(*context.ChartSelectedCourse, list); i++)
 							{
 								Beat beatStart {}, beatDuration {};
@@ -3543,6 +3754,7 @@ namespace PeepoDrumKit
 								const b8 hasTimeDuration = TryGet<GenericMember::F32_JPOSScrollDuration>(*context.ChartSelectedCourse, list, i, timeDuration);
 								const b8 hasIsSelected = TryGet<GenericMember::B8_IsSelected>(*context.ChartSelectedCourse, list, i, isSelected);
 								assert(hasBeatStart && hasIsSelected);
+								if (isNotesRow && !IsNoteOnRow(context, rowIt.RowType, NoteRoute(list), beatStart)) continue;
 
 								// Note: Ignore negative-length body
 								const Beat beatMin = beatStart;
@@ -3559,14 +3771,7 @@ namespace PeepoDrumKit
 								}
 								const b8 isInsideSelectionBox = isXInsideSelectionBox && isYInsideSelectionBox;
 
-								switch (BoxSelection.Action)
-								{
-								case BoxSelectionAction::Clear: { isSelected = isInsideSelectionBox; } break;
-								case BoxSelectionAction::Add: { if (isInsideSelectionBox) isSelected = true; } break;
-								case BoxSelectionAction::Sub: { if (isInsideSelectionBox) isSelected = false; } break;
-								case BoxSelectionAction::XOR: { isSelected ^= isInsideSelectionBox; } break;
-								}
-
+								isSelected = ApplySelection(BoxSelection.Action, isSelected, isInsideSelectionBox);
 								TrySet<GenericMember::B8_IsSelected>(*context.ChartSelectedCourse, list, i, isSelected);
 							}
 						});
@@ -3604,7 +3809,7 @@ namespace PeepoDrumKit
 		}
 
 		// restrict vertical scroll range
-		Camera.PositionTarget.y = Clamp(Camera.PositionTarget.y, 0.0f, TimelineRowLayout(Camera).MaxScroll(Regions.Content.GetHeight()));
+		Camera.PositionTarget.y = Clamp(Camera.PositionTarget.y, 0.0f, TimelineRowLayout(Camera, ShowBranchRows).MaxScroll(Regions.Content.GetHeight()));
 	}
 
 	void ChartTimeline::UpdateAllAnimationsAfterUserInput(ChartContext& context)
@@ -3626,6 +3831,8 @@ namespace PeepoDrumKit
 					note.ClickAnimationTimeRemaining = ClampBot(note.ClickAnimationTimeRemaining - elapsedAnimationTimeSec, 0.0f);
 			}
 
+			for (auto& area : course->Branches)
+				Gui::AnimateExponential(&area.ExpansionAnimationCurrent, 1.0f, *Settings.Animation.TimelineGoGoRangeExpansionSpeed);
 			for (auto& gogo : course->GoGoRanges)
 				Gui::AnimateExponential(&gogo.ExpansionAnimationCurrent, gogo.ExpansionAnimationTarget, *Settings.Animation.TimelineGoGoRangeExpansionSpeed);
 		}
@@ -3653,7 +3860,7 @@ namespace PeepoDrumKit
 
 		// Layer order from bottom to top:
 		// [SideBarHeader (interactable)] -> [ScrollbarX (interactable)]
-		// -> [Content.0] Base background -> [ContentHeader.0] Demo start time marker
+		// -> [Content.0] Base background and branch colors -> [ContentHeader.0] Demo start time marker
 		// -> [ContentHeader.1 (interactable) + Content.0] Tempo map bar/beat lines and bar-index/time text
 		// -> [Content.0] Grid snap beat lines -> [Content.0] Out of bounds darkening -> [ContentHeader.1 + Content.0] RangeSelect -> [Content.0] Background waveform
 		// -> [SideBar (interactable) + Content.1 (interactable)] Row labels, lines and items
@@ -3734,7 +3941,7 @@ namespace PeepoDrumKit
 			{
 				ImS64 inOutScrollValue = static_cast<ImS64>(Camera.PositionCurrentScrollBar.y);
 				const ImS64 inSizeAvail = static_cast<ImS64>(Regions.ContentScrollbarY.GetHeight());
-				const ImS64 inContentSize = static_cast<ImS64>(TimelineRowLayout(Camera).ScrollingHeight);
+				const ImS64 inContentSize = static_cast<ImS64>(TimelineRowLayout(Camera, ShowBranchRows).ScrollingHeight);
 				if (Gui::ScrollbarEx(ImRect(Regions.ContentScrollbarY.TL, Regions.ContentScrollbarY.BR), Gui::GetID("ContentScrollbarY"), ImGuiAxis_Y,
 					&inOutScrollValue, inSizeAvail, inContentSize, ImDrawFlags_RoundCornersNone))
 				{
@@ -3758,7 +3965,7 @@ namespace PeepoDrumKit
 				if (!context.SongWaveformL.IsEmpty())
 					DrawTimelineScrollbarXWaveform(*this, Gui::GetWindowDrawList(), context.Chart.SongOffset, chartDuration, context.SongWaveformL, context.SongWaveformR, context.SongWaveformFadeAnimationCurrent);
 
-				DrawTimelineScrollbarXMinimap(*this, Gui::GetWindowDrawList(), *context.ChartSelectedCourse, context.ChartSelectedBranch, chartDuration);
+				DrawTimelineScrollbarXMinimap(*this, Gui::GetWindowDrawList(), context.Preview(*context.ChartSelectedCourse, context.ChartSelectedBranch), BranchType::Normal, chartDuration);
 
 				const f32 animatedCursorLocalSpaceX = TimeToScrollbarLocalSpaceXClamped(Camera.WorldSpaceXToTime(WorldSpaceCursorXAnimationCurrent), Regions, chartDuration);
 				const f32 currentCursorLocalSpaceX = TimeToScrollbarLocalSpaceXClamped(cursorTime, Regions, chartDuration);
@@ -3819,21 +4026,45 @@ namespace PeepoDrumKit
 				DrawListSidebar->ChannelsSplit(2); // 0: background, 1: interactable objects and forground
 				DrawListSidebar->ChannelsSetCurrent(1);
 				// NOTE: Row label text
-				DrawVisibleTimelineRows(*this, Regions.Sidebar, Gui::GetColorU32(ImGuiCol_Separator, 0.35f), [&](const ForEachRowData& rowIt)
+				DrawVisibleTimelineRows(*this, context.ChartSelectedBranch, Regions.Sidebar, Gui::GetColorU32(ImGuiCol_Separator, 0.35f), [&](const ForEachRowData& rowIt)
 				{
 					const vec2 rowTopLeft = LocalToScreenSpace_Sidebar(vec2(0.0f, rowIt.LocalY));
 					const f32 textHeight = Gui::GetFontSize();
 					const vec2 screenSpaceTextPosition = rowTopLeft + vec2((Gui::GetStyle().FramePadding.x * 2.0f), Floor((rowIt.LocalHeight * 0.5f) - (textHeight * 0.5f)));
 
-					// HACK: Use TextDisable for now to make it clear that these aren't really implemented yet
-					const b8 isThisRowImplemented = !(rowIt.RowType == TimelineRowType::Notes_Expert || rowIt.RowType == TimelineRowType::Notes_Master);
-
 					Gui::DisableFontPixelSnap(true);
-					Gui::BeginDisabled(!isThisRowImplemented);
+
 
 					Gui::SetCursorScreenPos(screenSpaceTextPosition);
 
 					Gui::TextEx(Gui::StringViewStart(rowIt.Label), Gui::StringViewEnd(rowIt.Label));
+					const auto type = TimelineRowToBranchType(rowIt.RowType);
+					if (ShowBranchRows && (type != BranchType::Count || rowIt.RowType == TimelineRowType::Notes))
+					{
+						const bool pinned = rowIt.RowType == TimelineRowType::Notes;
+						const auto route = pinned ? context.ChartSelectedBranch : type;
+						const u32 tint = BranchLaneTint[EnumToIndex(route)] | IM_COL32_A_MASK;
+						const auto end = rowTopLeft + vec2(Regions.Sidebar.GetWidth(), rowIt.LocalHeight);
+						DrawListSidebar->AddRectFilled(vec2(end.x - GuiScale(4.0f), rowTopLeft.y), end, tint);
+						if (pinned)
+						{
+							const auto* name = BranchNames[EnumToIndex(route)];
+							const float left = end.x - Gui::CalcTextSize(name).x - GuiScale(12.0f);
+							if (left > Gui::GetItemRectMax().x + GuiScale(4.0f)) DrawListSidebar->AddText(vec2(left, screenSpaceTextPosition.y), Gui::GetColorU32(ImGuiCol_Text), name);
+						}
+						else
+						{
+							Gui::SetCursorScreenPos(rowTopLeft);
+							if (Gui::InvisibleButton(rowIt.Label.data(), vec2(Regions.Sidebar.GetWidth(), rowIt.LocalHeight)))
+								context.SetSelectedChart(context.ChartSelectedCourse, route);
+							if (Gui::IsItemHovered())
+							{
+								Gui::SetMouseCursor(ImGuiMouseCursor_Hand);
+								DrawListSidebar->AddRectFilled(rowTopLeft, end, tint & IM_COL32(255, 255, 255, 42));
+								Gui::SetItemTooltip("Edit %s on the pinned Notes row (Ctrl+%d).", BranchNames[EnumToIndex(route)], 1 + static_cast<int>(route));
+							}
+						}
+					}
 
 					switch (rowIt.RowType) {
 					default:
@@ -3862,14 +4093,13 @@ namespace PeepoDrumKit
 						break;
 					}
 
-					Gui::EndDisabled();
 					Gui::DisableFontPixelSnap(false);
 				});
 
 				// Use the space beside the horizontal scrollbar so the buttons never cover a row.
 				if (drawers.DrawTimelineContentScrollbarY)
 				{
-					const TimelineRowLayout layout(Camera);
+					const TimelineRowLayout layout(Camera, ShowBranchRows);
 					const f32 maxScroll = layout.MaxScroll(Regions.Content.GetHeight());
 					const f32 halfHeight = Regions.ContentScrollbarX.GetHeight() * 0.5f;
 					const vec2 buttonSize(Regions.Sidebar.GetWidth() - 2.0f, halfHeight - 2.0f);
@@ -3894,40 +4124,51 @@ namespace PeepoDrumKit
 			{
 				DrawListContent = drawList;
 				const DrawTimelineContentItemRowParam rowParam = { *this, context, DrawListContent, GetMinMaxVisibleTime(visibleTimeOverdraw), isPlayback, cursorTime, cursorBeatOnPlaybackStart };
-				DrawListContent->ChannelsSplit(2); // 0: background, 1: interactable objects and forground
+				// Paint the base and route colors before the grid, selections and waveform.
+				DrawListContent->AddRectFilled(Regions.Content.TL + vec2(1.0f), Regions.Content.BR - vec2(1.0f), TimelineBackgroundColor);
+				DrawListContent->ChannelsSplit(2); // 0: background, 1: interactable objects and foreground
 				DrawListContent->ChannelsSetCurrent(1);
-				DrawVisibleTimelineRows(*this, Regions.Content, TimelineHorizontalRowLineColor, [&](const ForEachRowData& rowIt)
+				DrawVisibleTimelineRows(*this, context.ChartSelectedBranch, Regions.Content, TimelineHorizontalRowLineColor, [&](const ForEachRowData& rowIt)
 				{
-					// NOTE: Row items
 					switch (rowIt.RowType)
 					{
-					case TimelineRowType::Tempo: DrawTimelineContentItemRowT<TempoChange, TimelineRowType::Tempo>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.Tempo); break;
-					case TimelineRowType::TimeSignature: DrawTimelineContentItemRowT<TimeSignatureChange, TimelineRowType::TimeSignature>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.Signature); break;
-					case TimelineRowType::Notes_Normal: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Normal>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Normal); break;
-					case TimelineRowType::Notes_Expert: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Expert>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Expert); break;
-					case TimelineRowType::Notes_Master: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Master>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Master); break;
-					case TimelineRowType::ScrollSpeed: DrawTimelineContentItemRowT<ScrollChange, TimelineRowType::ScrollSpeed>(rowParam, rowIt, context.ChartSelectedCourse->ScrollChanges); break;
-					case TimelineRowType::BarLineVisibility: DrawTimelineContentItemRowT<BarLineChange, TimelineRowType::BarLineVisibility>(rowParam, rowIt, context.ChartSelectedCourse->BarLineChanges); break;
-					case TimelineRowType::GoGoTime: DrawTimelineContentItemRowT<GoGoRange, TimelineRowType::GoGoTime>(rowParam, rowIt, context.ChartSelectedCourse->GoGoRanges); break;
-					case TimelineRowType::Lyrics: DrawTimelineContentItemRowT<LyricChange, TimelineRowType::Lyrics>(rowParam, rowIt, context.ChartSelectedCourse->Lyrics); break;
-					case TimelineRowType::GameType: DrawTimelineContentItemRowT<GameTypeChange, TimelineRowType::GameType>(rowParam, rowIt, context.ChartSelectedCourse->GameTypeChanges); break;
-					case TimelineRowType::ScrollType: DrawTimelineContentItemRowT<ScrollType, TimelineRowType::ScrollType>(rowParam, rowIt, context.ChartSelectedCourse->ScrollTypes); break;
-					case TimelineRowType::HiSpeed: DrawTimelineContentItemRowT<HiSpeedChange, TimelineRowType::HiSpeed>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.HiSpeed); break;
-					case TimelineRowType::JPOSScroll: DrawTimelineContentItemRowT<JPOSScrollChange, TimelineRowType::JPOSScroll>(rowParam, rowIt, context.ChartSelectedCourse->JPOSScrollChanges); break;
-					case TimelineRowType::Sudden: DrawTimelineContentItemRowT<SuddenChange, TimelineRowType::Sudden>(rowParam, rowIt, context.ChartSelectedCourse->SuddenChanges); break;
+					case TimelineRowType::BranchCommands:
+					case TimelineRowType::BranchAreas:
+						DrawBranchRow(rowParam, rowIt);
+						break;
+					case TimelineRowType::Notes:
+					case TimelineRowType::Notes_Normal:
+					case TimelineRowType::Notes_Expert:
+					case TimelineRowType::Notes_Master:
+						if (ShowBranchRows)
+						{
+							DrawListContent->ChannelsSetCurrent(0);
+							DrawBranchRow(rowParam, rowIt);
+							DrawListContent->ChannelsSetCurrent(1);
+						}
+						ForEachRowList(rowIt.RowType, context.ChartSelectedBranch, [&](GenericList list)
+						{
+							const auto source = NoteRoute(list);
+							DrawTimelineContentItemRowT<Note, TimelineRowType::Notes>(rowParam, rowIt, context.ChartSelectedCourse->GetNotes(source), source);
+						});
+						break;
+					case TimelineRowType::Tempo: DrawTimelineContentItemRowT<TempoChange, TimelineRowType::Tempo>(rowParam, rowIt, context.ActiveLane().TempoMap.Tempo); break;
+					case TimelineRowType::TimeSignature: DrawTimelineContentItemRowT<TimeSignatureChange, TimelineRowType::TimeSignature>(rowParam, rowIt, context.ActiveLane().TempoMap.Signature); break;
+					case TimelineRowType::ScrollSpeed: DrawTimelineContentItemRowT<ScrollChange, TimelineRowType::ScrollSpeed>(rowParam, rowIt, context.ActiveLane().ScrollChanges); break;
+					case TimelineRowType::BarLineVisibility: DrawTimelineContentItemRowT<BarLineChange, TimelineRowType::BarLineVisibility>(rowParam, rowIt, context.ActiveLane().BarLineChanges); break;
+					case TimelineRowType::GoGoTime: DrawTimelineContentItemRowT<GoGoRange, TimelineRowType::GoGoTime>(rowParam, rowIt, context.ActiveLane().GoGoRanges); break;
+					case TimelineRowType::Lyrics: DrawTimelineContentItemRowT<LyricChange, TimelineRowType::Lyrics>(rowParam, rowIt, context.ActiveLane().Lyrics); break;
+					case TimelineRowType::GameType: DrawTimelineContentItemRowT<GameTypeChange, TimelineRowType::GameType>(rowParam, rowIt, context.ActiveLane().GameTypeChanges); break;
+					case TimelineRowType::ScrollType: DrawTimelineContentItemRowT<ScrollType, TimelineRowType::ScrollType>(rowParam, rowIt, context.ActiveLane().ScrollTypes); break;
+					case TimelineRowType::HiSpeed: DrawTimelineContentItemRowT<HiSpeedChange, TimelineRowType::HiSpeed>(rowParam, rowIt, context.ActiveLane().TempoMap.HiSpeed); break;
+					case TimelineRowType::JPOSScroll: DrawTimelineContentItemRowT<JPOSScrollChange, TimelineRowType::JPOSScroll>(rowParam, rowIt, context.ActiveLane().JPOSScrollChanges); break;
+					case TimelineRowType::Sudden: DrawTimelineContentItemRowT<SuddenChange, TimelineRowType::Sudden>(rowParam, rowIt, context.ActiveLane().SuddenChanges); break;
 					default: { assert(!"Missing TimelineRowType switch case"); } break;
 					}
 				});
 			});
 			DrawListContent->PushClipRect(Regions.Content.TL, Regions.Content.BR);
 			Gui::PopFont();
-		}
-
-		// NOTE: Base background
-		{
-			DrawListContent->ChannelsSetCurrent(0);
-			static constexpr f32 borders = 1.0f;
-			DrawListContent->AddRectFilled(Regions.Content.TL + vec2(borders), Regions.Content.BR - vec2(borders), TimelineBackgroundColor);
 		}
 
 		// NOTE: Bar Line Drag Logic
@@ -3937,10 +4178,10 @@ namespace PeepoDrumKit
 			{
 				BarLineDrag.IsActive = false;
 			}
-			else if (auto* bpmEvent = context.ChartSelectedCourse->TempoMap.Tempo.TryFindExactAtBeat(BarLineDrag.TempoEventBeat))
+			else if (auto* bpmEvent = context.ActiveLane().TempoMap.Tempo.TryFindExactAtBeat(BarLineDrag.TempoEventBeat))
 			{
 				const Time targetTime = Camera.LocalSpaceXToTime(ScreenToLocalSpace(Gui::GetMousePos()).x);
-				const Time bpmStartTime = context.ChartSelectedCourse->TempoMap.BeatToTime(bpmEvent->Beat);
+				const Time bpmStartTime = context.ActiveLane().TempoMap.BeatToTime(bpmEvent->Beat);
 				const Time timeDelta = targetTime - bpmStartTime;
 				const Beat beatDelta = BarLineDrag.BarBeat - bpmEvent->Beat;
 
@@ -3949,7 +4190,16 @@ namespace PeepoDrumKit
 					const f64 beats = beatDelta.BeatsFraction();
 					Tempo newTempo = Tempo(f32(beats * 60.0 / timeDelta.Seconds));
 					newTempo.BPM = Clamp(newTempo.BPM, MinBPM, MaxBPM);
-					context.Undo.Execute<Commands::UpdateTempoChange>(context.ChartSelectedCourse, &context.ChartSelectedCourse->TempoMap, TempoChange(bpmEvent->Beat, newTempo));
+					if (context.ChartSelectedCourse->BranchAt(bpmEvent->Beat))
+					{
+						TJA::ParsedChartCommand cmd { TJA::ParsedChartCommandType::ChangeTempo };
+						cmd.Param.ChangeTempo.Value = newTempo;
+						context.EditBranchCommand(bpmEvent->Beat, cmd, false);
+					}
+					else if (context.ChartSelectedCourse->TempoMap.Tempo.TryFindExactAtBeat(bpmEvent->Beat))
+						context.Undo.Execute<Commands::UpdateTempoChange>(context.ChartSelectedCourse, &context.ChartSelectedCourse->TempoMap, TempoChange(bpmEvent->Beat, newTempo));
+					else
+						context.Undo.Execute<Commands::AddTempoChange>(context.ChartSelectedCourse, &context.ChartSelectedCourse->TempoMap, TempoChange(bpmEvent->Beat, newTempo));
 				}
 			}
 		}
@@ -4004,7 +4254,7 @@ namespace PeepoDrumKit
 									Gui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 									if (Gui::IsMouseClicked(ImGuiMouseButton_Left))
 									{
-										if (auto* bpmEvent = context.ChartSelectedCourse->TempoMap.Tempo.TryFindLastAtBeat<false>(gridIt.Beat))
+										if (auto* bpmEvent = context.ActiveLane().TempoMap.Tempo.TryFindLastAtBeat<false>(gridIt.Beat))
 										{
 											BarLineDrag.IsActive = true;
 											BarLineDrag.BarBeat = gridIt.Beat;
@@ -4190,7 +4440,7 @@ namespace PeepoDrumKit
 		{
 			DrawListContent->ChannelsSetCurrent(1);
 
-			const TimelineRowLayout layout(Camera);
+			const TimelineRowLayout layout(Camera, ShowBranchRows);
 			auto selectionPoint = [&](vec2 world)
 			{
 				vec2 local = layout.SelectionToLocal(world);

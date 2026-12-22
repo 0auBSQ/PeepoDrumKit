@@ -184,6 +184,8 @@
     <ClInclude Include="src\peepo_drum_kit\chart_editor_context.h" />
     <ClInclude Include="src\peepo_drum_kit\chart_editor_sound.h" />
     <ClInclude Include="src\peepo_drum_kit\test_gui_audio.h" />
+    <ClInclude Include="src\peepo_drum_kit\chart_branches.inl" />
+    <ClInclude Include="src\peepo_drum_kit\chart_editor_branches.inl" />
     <ClInclude Include="src\peepo_drum_kit\chart.h" />
     <ClInclude Include="src\peepo_drum_kit\chart_editor.h" />
     <ClInclude Include="src\peepo_drum_kit\chart_editor_settings.h" />

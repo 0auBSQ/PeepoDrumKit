@@ -5,6 +5,8 @@
 #include "audio/audio_file_formats.h"
 #include "chart_editor_i18n.h"
 #include <thorvg/thorvg.h>
+#include <charconv>
+#include "chart_editor_branches.inl"
 
 namespace PeepoDrumKit
 {
@@ -147,6 +149,7 @@ namespace PeepoDrumKit
 			size_t selectedItemCount = 0, selectedNoteCount = 0;
 			ForEachSelectedChartItem(*context.ChartSelectedCourse, [&](const ForEachChartItemData& it) { selectedItemCount++; selectedNoteCount += IsNotesList(it.List); });
 			const b8 isAnyItemSelected = (selectedItemCount > 0);
+		const bool hasSelection = isAnyItemSelected || context.ChartSelectedCourse->HasSelectedBranches();
 			const b8 isAnyNoteSelected = (selectedNoteCount > 0);
 
 			if (Gui::BeginMenu(UI_Str("MENU_EDIT")))
@@ -157,7 +160,7 @@ namespace PeepoDrumKit
 				if (Gui::MenuItem(UI_Str("ACT_EDIT_CUT"), ToShortcutString(*Settings.Input.Timeline_Cut).Data, nullptr, isAnyItemSelected)) { timeline.ExecuteClipboardAction(context, ClipboardAction::Cut); }
 				if (Gui::MenuItem(UI_Str("ACT_EDIT_COPY"), ToShortcutString(*Settings.Input.Timeline_Copy).Data, nullptr, isAnyItemSelected)) { timeline.ExecuteClipboardAction(context, ClipboardAction::Copy); }
 				if (Gui::MenuItem(UI_Str("ACT_EDIT_PASTE"), ToShortcutString(*Settings.Input.Timeline_Paste).Data, nullptr, true)) { timeline.ExecuteClipboardAction(context, ClipboardAction::Paste); }
-				if (Gui::MenuItem(UI_Str("ACT_EDIT_DELETE"), ToShortcutString(*Settings.Input.Timeline_DeleteSelection).Data, nullptr, isAnyItemSelected)) { timeline.ExecuteClipboardAction(context, ClipboardAction::Delete); }
+				if (Gui::MenuItem(UI_Str("ACT_EDIT_DELETE"), ToShortcutString(*Settings.Input.Timeline_DeleteSelection).Data, nullptr, hasSelection)) { timeline.ExecuteClipboardAction(context, ClipboardAction::Delete); }
 				Gui::Separator();
 				if (Gui::MenuItem(UI_Str("TAB_SETTINGS"), ToShortcutString(*Settings.Input.Editor_OpenSettings).Data)) { PersistentApp.LastSession.ShowWindow_Settings = focusSettingsWindowNextFrame = true; }
 				Gui::EndMenu();
@@ -173,7 +176,7 @@ namespace PeepoDrumKit
 				SelectionActionParam param {};
 				if (Gui::MenuItem(UI_Str("ACT_SELECTION_SELECT_ALL"), ToShortcutString(*Settings.Input.Timeline_SelectAll).Data))
 					timeline.ExecuteSelectionAction(context, SelectionAction::SelectAll, param);
-				if (Gui::MenuItem(UI_Str("ACT_SELECTION_CLEAR"), ToShortcutString(*Settings.Input.Timeline_ClearSelection).Data, false, isAnyItemSelected))
+				if (Gui::MenuItem(UI_Str("ACT_SELECTION_CLEAR"), ToShortcutString(*Settings.Input.Timeline_ClearSelection).Data, false, hasSelection))
 					timeline.ExecuteSelectionAction(context, SelectionAction::UnselectAll, param);
 				if (Gui::MenuItem(UI_Str("ACT_SELECTION_INVERT"), ToShortcutString(*Settings.Input.Timeline_InvertSelection).Data))
 					timeline.ExecuteSelectionAction(context, SelectionAction::InvertAll, param);
@@ -504,8 +507,23 @@ namespace PeepoDrumKit
 				Gui::EndMenu();
 			}
 
+			if (Gui::BeginMenu("Branches"))
+			{
+				const auto& areas = context.ChartSelectedCourse->Branches;
+				if (Gui::MenuItem("Branch events...")) context.OpenBranchEvents();
+				if (!areas.empty()) Gui::Separator();
+				for (size_t i = 0; i < areas.size(); ++i)
+				{
+					const auto& area = areas[i];
+					std::string label = context.BeatToTime(area.Start).ToString() + "   " + BranchCaption(area) + "###Branch" + std::to_string(i);
+					if (Gui::MenuItem(label.c_str())) SelectArea(context, timeline, i, area.Start);
+				}
+				Gui::EndMenu();
+			}
+
 			if (Gui::BeginMenu(UI_Str("MENU_HELP")))
 			{
+				Gui::MenuItem("Import diagnostics", nullptr, &showImportDiagnostics);
 				Gui::MenuItem(UI_Str("INFO_HELP_COPYRIGHT_YEAR"), "Samyuu", false, false);
 				Gui::MenuItem(UI_Str("INFO_HELP_BUILD_TIME"), BuildInfo::CompilationTime(), false, false);
 				Gui::MenuItem(UI_Str("INFO_HELP_BUILD_DATE"), BuildInfo::CompilationDate(), false, false);
@@ -582,7 +600,7 @@ namespace PeepoDrumKit
 						{
 							for (const auto& uptrCourse : context.Chart.Courses) {
 								if (const auto* course = uptrCourse.get(); filter(course))
-									context.ChartsCompared[course].insert(BranchType::Normal);
+									context.ChartsCompared[course].insert(context.PreviewRoute(course));
 							}
 							context.CompareMode |= (size(context.ChartsCompared) > 1);
 						};
@@ -701,7 +719,7 @@ namespace PeepoDrumKit
 								++nPushedStyleColorI;
 							}
 
-							const b8 wasCompared = (context.CompareMode && context.IsChartCompared(course.get(), BranchType::Normal));
+							const b8 wasCompared = (context.CompareMode && context.IsChartCompared(course.get(), context.PreviewRoute(course.get())));
 							if (wasCompared) { // display compared courses as hovered
 								Gui::PushStyleColor(ImGuiCol_TabHovered, Gui::GetStyleColorVec4(ImGuiCol_HeaderActive));
 								Gui::PushStyleColor(ImGuiCol_Tab, Gui::GetStyleColorVec4(ImGuiCol_HeaderHovered));
@@ -713,7 +731,7 @@ namespace PeepoDrumKit
 							{
 								// TODO: Selecting a course should also be an undo command so that there isn't ever any confusion (?)
 								if (!isSelectedCourseSetThisFrame || setSelectedThisFrame) {
-									context.SetSelectedChart(course.get(), BranchType::Normal);
+									context.SetSelectedChart(course.get(), context.PreviewRoute(course.get()));
 									lastFrameSelectedCoursePtrID = context.ChartSelectedCourse;
 								}
 								isAnyCourseTabSelected = true;
@@ -780,7 +798,7 @@ namespace PeepoDrumKit
 							Gui::PopID();
 						}
 
-						if (!isAnyCourseTabSelected)
+						if (!isAnyCourseTabSelected && !isSelectedCourseSetThisFrame)
 						{
 							assert(!context.Chart.Courses.empty() && "Courses must never be empty so that the selected course always points to a valid object");
 							context.SetSelectedChart(context.Chart.Courses.front().get(), BranchType::Normal);
@@ -965,6 +983,11 @@ namespace PeepoDrumKit
 
 			if (noActiveID && noOpenPopup)
 			{
+				if (!context.ChartSelectedCourse->Branches.empty() && Gui::GetIO().KeyCtrl && !Gui::GetIO().KeyShift && !Gui::GetIO().KeyAlt)
+					for (int i = 0; i < 3; ++i)
+						if (Gui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false))
+							context.SetSelectedChart(context.ChartSelectedCourse, static_cast<BranchType>(i));
+
 				if (Gui::IsAnyPressed(*Settings.Input.Editor_Undo, true))
 					context.Undo.Undo();
 				if (Gui::IsAnyPressed(*Settings.Input.Editor_Redo, true))
@@ -1018,6 +1041,19 @@ namespace PeepoDrumKit
 			Gui::End();
 		}
 
+		if (showImportDiagnostics)
+		{
+			Gui::SetNextWindowSize({ GuiScale(580.0f), GuiScale(260.0f) }, ImGuiCond_FirstUseEver);
+			if (Gui::Begin("Import diagnostics", &showImportDiagnostics))
+			{
+				if (importDiagnostics.empty()) Gui::TextUnformatted("No import warnings.");
+				for (const auto& line : importDiagnostics) Gui::TextWrapped("%s", line.c_str());
+			}
+			Gui::End();
+		}
+
+		const bool keepTimelineFocus = context.FocusBranchInspector || (context.FocusBranchEvents && context.ChartSelectedCourse->HasSelectedBranches());
+		if (context.FocusBranchInspector) Gui::SetNextWindowFocus();
 		if (Gui::Begin(UI_WindowName("TAB_INSPECTOR"), nullptr, ImGuiWindowFlags_None))
 		{
 			chartInspectorWindow.DrawGui(context, timeline);
@@ -1042,6 +1078,7 @@ namespace PeepoDrumKit
 		}
 		Gui::End();
 
+		if (context.FocusBranchEvents) Gui::SetNextWindowFocus();
 		if (Gui::Begin(UI_WindowName("TAB_EVENTS"), nullptr, ImGuiWindowFlags_None))
 		{
 			tempoWindow.DrawGui(context, timeline);
@@ -1091,6 +1128,7 @@ namespace PeepoDrumKit
 		Gui::End();
 
 		// NOTE: Always update the timeline even if the window isn't visible so that child-windows can be docked properly and hit sounds can always be heard
+		if (keepTimelineFocus) Gui::SetNextWindowFocus();
 		Gui::Begin(UI_WindowName("TAB_TIMELINE"), nullptr, ImGuiWindowFlags_None);
 		timeline.DrawGui(context, gamePreview.HasKeyboardFocus());
 		Gui::End();
@@ -1540,8 +1578,10 @@ namespace PeepoDrumKit
 		TJA::ErrorList warnings;
 		const auto parsed = TJA::ParseTokens(TJA::TokenizeLines(TJA::SplitLines(utf8)), warnings);
 		// Recoverable diagnostics are common in playable charts. Require a real course.
-		if (!CreateChartProjectFromTJA(parsed, result.Chart) || result.Chart.Courses.empty())
+		if ((!CreateChartProjectFromTJA(parsed, result.Chart, &warnings, &result.Error) || result.Chart.Courses.empty()) && result.Error.empty())
 			result.Error = "No chart could be loaded. Check that the file contains a #START section.";
+		for (const auto& warning : warnings.Errors)
+			result.Warnings.push_back((warning.LineIndex < 0 ? std::string() : "Line " + std::to_string(warning.LineIndex + 1) + " - ") + warning.Description);
 		result.CreateBackup = !parsed.HasPeepoDrumKitComment;
 		return result;
 	}
@@ -1747,7 +1787,16 @@ namespace PeepoDrumKit
 			!tryToCloseApplicationOnNextFrame && !saveConfirmationPopup.OnSuccessFunction)
 		{
 			auto result = importChartFuture.get();
-			switch (result.TryApply(context))
+			const auto outcome = result.TryApply(context);
+			if (outcome != AsyncImportChartResult::Outcome::DocumentChanged)
+			{
+				importDiagnostics = std::move(result.Warnings);
+				if (!result.Error.empty()) importDiagnostics.insert(importDiagnostics.begin(), "Error - " + result.Error);
+				showImportDiagnostics = !importDiagnostics.empty();
+				if (showImportDiagnostics) importDiagnostics.insert(importDiagnostics.begin(),
+					std::string(Path::GetFileName(result.ChartFilePath.empty() ? context.ChartFilePath : result.ChartFilePath)));
+			}
+			switch (outcome)
 			{
 			case AsyncImportChartResult::Outcome::Failed:
 				Shell::ShowMessageBox("Could not open \"" + result.ChartFilePath + "\"\n\n" + result.Error +

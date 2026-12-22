@@ -177,6 +177,9 @@ X("EVENT_TEMPO",									"Tempo") \
 X("EVENT_TIME_SIGNATURE",							"Time Signature") \
 X("EVENT_TIME_SIGNATURE_UPPER",						"Upper Time Signature") \
 X("EVENT_TIME_SIGNATURE_LOWER",						"Lower Time Signature") \
+X("EVENT_BRANCH_COMMANDS", "Branch Commands") \
+X("EVENT_BRANCH_AREAS", "Branch Areas") \
+X("EVENT_NOTES_NORMAL", "Notes (Normal)") \
 X("EVENT_NOTES",									"Notes") \
 X("EVENT_NOTES_EXPERT",								"Notes (Expert)") \
 X("EVENT_NOTES_MASTER",								"Notes (Master)") \

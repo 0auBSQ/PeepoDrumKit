@@ -233,25 +233,14 @@ namespace TJA
 		Count
 	};
 
-	enum class BranchCondition : u8
+	// Keep the original expression for lossless editing, including OpTk extensions.
+	struct BranchCondition
 	{
-		Roll,
-		Precise,
-		Score,
-		Count
+		std::string Type, Comparison, ExpertTrigger, MasterTrigger;
+		f64 Expert = 0, Master = 0;
+		bool IsPercentage() const { return ASCII::MatchesInsensitive(Type, "p") || ASCII::MatchesInsensitive(Type, "pp"); }
 	};
-
-	constexpr char BranchConditionToChar(const BranchCondition& bc) {
-		switch (bc) {
-			case BranchCondition::Roll:
-				return 'r';
-			case BranchCondition::Precise:
-				return 'p';
-			case BranchCondition::Score:
-				return 's';
-		}
-		return 'c'; // For "Copium"
-	}
+	bool ParseBranchCondition(std::string_view expression, BranchCondition& result);
 
 	enum class StyleMode : u8
 	{
@@ -342,9 +331,9 @@ namespace TJA
 		i32 STYLE = 1;
 		i32 START_PLAYERSIDE = 0;
 		std::vector<i32> BALLOON;
-		// std::vector<i32> BALLOON_Normal;
-		// std::vector<i32> BALLOON_Expert;
-		// std::vector<i32> BALLOON_Master;
+		std::vector<i32> BALLOON_Normal;
+		std::vector<i32> BALLOON_Expert;
+		std::vector<i32> BALLOON_Master;
 		// i32 SCOREINIT = 0;
 		// i32 SCOREDIFF = 0;
 		// i32 EXPLICIT = 0;
@@ -358,9 +347,6 @@ namespace TJA
 		std::map<std::string, std::string> Others;
 
 		struct Other { // stored as other metadata
-			std::vector<i32> BALLOON_Normal;
-			std::vector<i32> BALLOON_Expert;
-			std::vector<i32> BALLOON_Master;
 			i32 SCOREINIT = 0;
 			i32 SCOREDIFF = 0;
 			i32 EXPLICIT = 0;
@@ -428,7 +414,6 @@ namespace TJA
 			struct { i8 Method;  } ChangeScrollType;
 			struct { Time Duration; Complex Move; } ChangeJPOSScroll;
 			struct { b8 Visible; } ChangeBarLine;
-			struct { BranchCondition Condition; i32 RequirementExpert; i32 RequirementMaster; } BranchStart;
 			struct { std::string Value; } SetLyricLine;
 			struct { i32 Type; } SENoteChange;
 			struct { std::string CommaSeparatedList; } SetNextSong;
@@ -438,6 +423,7 @@ namespace TJA
 			struct { Complex Value; } ChangeHiSpeed;
 			struct { GameType Value; } ChangeGameType;
 		} Param;
+		i32 SourceLine = -1;
 	};
 
 	using SuddenParams = decltype(ParsedChartCommand::ParamData::SetSudden);
@@ -514,7 +500,8 @@ namespace TJA
 			char buffer[0xFF];
 			va_list args;
 			va_start(args, fmt);
-			Errors.push_back(ErrorLine { lineIndex, std::string(buffer, vsprintf_s(buffer, fmt, args)) });
+			_vsnprintf_s(buffer, sizeof(buffer), _TRUNCATE, fmt, args);
+			Errors.push_back({ lineIndex, buffer });
 			va_end(args);
 		}
 		inline void Clear() { Errors.clear(); }
@@ -653,7 +640,7 @@ namespace TJA
 		std::vector<ConvertedGoGoRange> GoGoRanges;
 	};
 
-	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands, std::string* error = nullptr);
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands, std::string* error = nullptr, TimeSignature initialMeter = DefaultTimeSignature);
 
-	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse);
+	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse, const TimeSignature* branchMeter = nullptr);
 }

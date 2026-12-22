@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <cctype>
 
 namespace TJA
 {
@@ -156,9 +157,6 @@ namespace TJA
 		// with READ_AS_OTHER()
 		case Key::Course_SCOREINIT:
 		case Key::Course_SCOREDIFF:
-		case Key::Course_BALLOONNOR:
-		case Key::Course_BALLOONEXP:
-		case Key::Course_BALLOONMAS:
 		case Key::Course_EXPLICIT:
 		case Key::Course_EXAMs:
 		case Key::Course_GAUGEINCR:
@@ -300,6 +298,45 @@ namespace TJA
 		return outTokens;
 	}
 
+	bool ParseBranchCondition(std::string_view expression, BranchCondition& result)
+	{
+		result = {};
+		expression = ASCII::Trim(expression);
+		if (expression.empty()) return true; // Keep the current route.
+		// OpTk accepts both r,20,24 and r 20,24 (even r20,24).
+		std::string normalized(expression);
+		size_t prefix = 0;
+		while (prefix < expression.size() && std::isalpha(static_cast<unsigned char>(expression[prefix]))) ++prefix;
+		if (prefix && prefix < expression.size() && expression[prefix] != ':')
+		{
+			const auto rest = ASCII::Trim(expression.substr(prefix));
+			if (!rest.empty() && rest.front() != ',') normalized.insert(prefix, 1, ',');
+		}
+		std::vector<std::string_view> fields;
+		ASCII::ForEachInCommaSeparatedList(normalized, [&](std::string_view s) { fields.push_back(ASCII::Trim(s)); });
+		if (fields.empty()) return false;
+		result.Type = fields[0];
+		if (ASCII::MatchesInsensitive(fields[0], "lt"))
+		{
+			if (fields.size() > 1) result.ExpertTrigger = fields[1];
+			if (fields.size() > 2) result.MasterTrigger = fields[2];
+			return fields.size() <= 3;
+		}
+		if (fields.size() < 3 || fields.size() > 4) return false;
+		const bool counter = fields[0].size() > 3 && ASCII::MatchesInsensitive(fields[0].substr(0, 3), "lc:");
+		bool known = counter;
+		for (const char* type : { "p", "pp", "jb", "r", "rb", "s", "d", "jp", "jg" })
+			known |= ASCII::MatchesInsensitive(fields[0], type);
+		if (!known || !ASCII::TryParse(fields[1], result.Expert) || !ASCII::TryParse(fields[2], result.Master) ||
+			!std::isfinite(result.Expert) || !std::isfinite(result.Master)) return false;
+		if (fields.size() == 4) result.Comparison = fields[3];
+		if (result.Comparison.empty() || result.Comparison == "m" || result.Comparison == "l") return true;
+		if (counter)
+			for (const char* op : { "<", ">", "==", "eq", "!=", "ne", "<=", "le", ">=", "me" })
+				if (result.Comparison == op) return true;
+		return false;
+	}
+
 	ParsedTJA ParseTokens(const std::vector<Token>& tokens, ErrorList& outErrors)
 	{
 		static constexpr auto tryParseDefaultForEmpty = [](std::string_view in, auto* out, auto dflt) -> b8 { if (in.empty()) { *out = dflt; return true; } else { return ASCII::TryParse(in, *out); } };
@@ -438,14 +475,7 @@ namespace TJA
 		};
 		static constexpr auto tryParseScrollDirection = [](std::string_view in, ScrollDirection* out) -> b8
 		{
-			if (i32 v; ASCII::TryParse(in, v)) { *out = static_cast<ScrollDirection>(v); return true; }
-			return false;
-		};
-		static constexpr auto tryParseBranchCondition = [](std::string_view in, BranchCondition* out) -> b8
-		{
-			if (ASCII::MatchesInsensitive(in, "r")) { *out = BranchCondition::Roll; return true; }
-			if (ASCII::MatchesInsensitive(in, "p")) { *out = BranchCondition::Precise; return true; }
-			if (ASCII::MatchesInsensitive(in, "s")) { *out = BranchCondition::Score; return true; }
+			if (i32 v; ASCII::TryParse(in, v) && v >= 0 && v <= 7) { *out = static_cast<ScrollDirection>(v); return true; }
 			return false;
 		};
 		static constexpr auto tryParseStyleMode = [](std::string_view in, i32* out) -> b8
@@ -517,9 +547,8 @@ namespace TJA
 		b8 currentlyBetweenChartStartAndEnd = false;
 		b8 currentlyBetweenGoGoStartAndEnd = false;
 		b8 currentlyInBetweenMeasure = false;
+		b8 inBranchPath = false;
 		b8 lastNoteUnsupported = false;
-		Complex cachedScrollSpeed = Complex(1.f, 0.f);
-		Complex cachedHiSpeed = Complex(1.f, 0.f);
 
 		// chart scope handler
 		DifficultyType currentCourseScope = DifficultyType::Count; // default course scope
@@ -551,16 +580,18 @@ namespace TJA
 			return currentCourse;
 		};
 
+		i32 sourceLine = -1;
 		auto pushChartCommand = [&](ParsedChartCommandType type) -> ParsedChartCommand&
 		{
 			auto& newCommand = getCurrentCourse()->ChartCommands.emplace_back();
 			newCommand.Type = type;
+			newCommand.SourceLine = sourceLine;
 			return newCommand;
 		};
 
 		for (const Token& token : tokens)
 		{
-			const i32 lineIndex = token.LineIndex;
+			const i32 lineIndex = sourceLine = token.LineIndex;
 			switch (token.Type)
 			{
 			case TokenType::Unknown:
@@ -598,7 +629,11 @@ namespace TJA
 						outErrors.Push(lineIndex, "This property should be placed before the first chart command");
 				}
 
-				if (token.Key >= Key::Main_First && token.Key <= Key::Main_Last)
+				if (ASCII::MatchesInsensitive(token.KeyString, "COMPAT"))
+				{
+					outTJA.Metadata.Others.insert_or_assign("COMPAT", ASCII::Trim(token.ValueString));
+				}
+				else if (token.Key >= Key::Main_First && token.Key <= Key::Main_Last)
 				{
 					if (currentCourseScope != DifficultyType::Count)
 						outErrors.Push(lineIndex, "This property is per-file in most simulators and should be defined before the first COURSE:");
@@ -694,9 +729,9 @@ namespace TJA
 					case Key::Course_BALLOON: { if (!tryParseCommaSeparatedValues(in, &out.BALLOON)) { outErrors.Push(lineIndex, "Invalid int in comma separated list '%.*s'", FmtStrViewArgs(in)); } } break;
 					case Key::Course_SCOREINIT: READ_AS_OTHER({ if (!tryParseDefaultForEmpty(in, &out.SCOREINIT, 0)) { outErrors.Push(lineIndex, "Invalid int '%.*s'", FmtStrViewArgs(in)); } }); break;
 					case Key::Course_SCOREDIFF: READ_AS_OTHER({ if (!tryParseDefaultForEmpty(in, &out.SCOREDIFF, 0)) { outErrors.Push(lineIndex, "Invalid int '%.*s'", FmtStrViewArgs(in)); } }); break;
-					case Key::Course_BALLOONNOR: READ_AS_OTHER({ if (!tryParseCommaSeparatedValues(in, &out.BALLOON_Normal)) { outErrors.Push(lineIndex, "Invalid int in comma separated list '%.*s'", FmtStrViewArgs(in)); } }); break;
-					case Key::Course_BALLOONEXP: READ_AS_OTHER({ if (!tryParseCommaSeparatedValues(in, &out.BALLOON_Expert)) { outErrors.Push(lineIndex, "Invalid int in comma separated list '%.*s'", FmtStrViewArgs(in)); } }); break;
-					case Key::Course_BALLOONMAS: READ_AS_OTHER({ if (!tryParseCommaSeparatedValues(in, &out.BALLOON_Master)) { outErrors.Push(lineIndex, "Invalid int in comma separated list '%.*s'", FmtStrViewArgs(in)); } }); break;
+					case Key::Course_BALLOONNOR: { if (!tryParseCommaSeparatedValues(in, &out.BALLOON_Normal)) { outErrors.Push(lineIndex, "Invalid int in comma separated list '%.*s'", FmtStrViewArgs(in)); } } break;
+					case Key::Course_BALLOONEXP: { if (!tryParseCommaSeparatedValues(in, &out.BALLOON_Expert)) { outErrors.Push(lineIndex, "Invalid int in comma separated list '%.*s'", FmtStrViewArgs(in)); } } break;
+					case Key::Course_BALLOONMAS: { if (!tryParseCommaSeparatedValues(in, &out.BALLOON_Master)) { outErrors.Push(lineIndex, "Invalid int in comma separated list '%.*s'", FmtStrViewArgs(in)); } } break;
 					case Key::Course_STYLE: { if (!tryParseStyleMode(in, &out.STYLE)) { outErrors.Push(lineIndex, "Unknown or invalid style mode '%.*s'", FmtStrViewArgs(in)); } } break;
 					case Key::Course_EXPLICIT: READ_AS_OTHER({ if (!ASCII::TryParse(in, out.EXPLICIT)) { outErrors.Push(lineIndex, "Invalid int '%.*s'", FmtStrViewArgs(in)); } }); break;
 					case Key::Course_NOTESDESIGNERs:
@@ -764,6 +799,10 @@ namespace TJA
 				if (token.Key >= Key::Chart_First && token.Key <= Key::Chart_Last)
 				{
 					const std::string_view in = ASCII::Trim(token.ValueString);
+					if (token.Key == Key::Chart_N || token.Key == Key::Chart_E || token.Key == Key::Chart_M)
+						inBranchPath = true;
+					else if (token.Key == Key::Chart_BRANCHSTART || token.Key == Key::Chart_BRANCHEND || token.Key == Key::Chart_END)
+						inBranchPath = false;
 					switch (token.Key)
 					{
 					case Key::Chart_START:
@@ -845,12 +884,14 @@ namespace TJA
 					} break;
 					case Key::Chart_SCROLL:
 					{
-						if (!ASCII::TryParse(in, cachedScrollSpeed))
+						Complex speed { 1.f, 0.f };
+						if (!ASCII::TryParse(in, speed))
 							outErrors.Push(lineIndex, "Invalid scroll speed '%.*s'", FmtStrViewArgs(in));
-						pushChartCommand(ParsedChartCommandType::ChangeScrollSpeed).Param.ChangeScrollSpeed.Value = cachedScrollSpeed;
+						pushChartCommand(ParsedChartCommandType::ChangeScrollSpeed).Param.ChangeScrollSpeed.Value = speed;
 					} break;
 					case Key::Chart_GOGOSTART:
 					{
+						if (inBranchPath) { pushChartCommand(ParsedChartCommandType::GoGoStart); break; }
 						if (currentlyBetweenGoGoStartAndEnd) {
 							outErrors.Push(lineIndex, "Missing #GOGOEND command; inserting one");
 							pushChartCommand(ParsedChartCommandType::GoGoEnd).Param.ImplicitEnd = true;
@@ -861,6 +902,7 @@ namespace TJA
 					} break;
 					case Key::Chart_GOGOEND:
 					{
+						if (inBranchPath) { pushChartCommand(ParsedChartCommandType::GoGoEnd); break; }
 						if (!currentlyBetweenGoGoStartAndEnd)
 						{
 							outErrors.Push(lineIndex, "Missing #GOGOSTART command");
@@ -880,33 +922,12 @@ namespace TJA
 					} break;
 					case Key::Chart_BRANCHSTART:
 					{
-						ParsedChartCommand& newCommand = pushChartCommand(ParsedChartCommandType::BranchStart);
-						auto& param = newCommand.Param.BranchStart;
-						param = { BranchCondition::Precise, 101, 101 };
-						i32 valueIndex = 0;
-						ASCII::ForEachInCommaSeparatedList(in, [&](std::string_view value)
-						{
-							value = ASCII::Trim(value);
-							if (valueIndex == 0) {
-								if (!tryParseBranchCondition(value, &param.Condition))
-									outErrors.Push(lineIndex, "Invalid branch condition '%.*s'", FmtStrViewArgs(value));
-							} else if (valueIndex == 1) {
-								if (!ASCII::TryParse(value, param.RequirementExpert))
-									outErrors.Push(lineIndex, "Invalid branch requirement '%.*s'", FmtStrViewArgs(value));
-							} else if (valueIndex == 2) {
-								if (!ASCII::TryParse(value, param.RequirementMaster))
-									outErrors.Push(lineIndex, "Invalid branch requirement '%.*s'", FmtStrViewArgs(value));
-							} else {
-								outErrors.Push(lineIndex, "Exceeded 3 arguments");
-							}
-							valueIndex++;
-						});
-						if (valueIndex < 3)
-							outErrors.Push(lineIndex, "Less than 3 required arguments");
+						BranchCondition rule;
+						if (!ParseBranchCondition(in, rule)) outErrors.Push(lineIndex, "Unrecognized #BRANCHSTART condition. Preserving the expression unchanged.");
+						pushChartCommand(ParsedChartCommandType::BranchStart).Param.RawLine = in;
 					} break;
 					case Key::Chart_N:
 					{
-						// TODO: Bunch of branch validation etc.
 						pushChartCommand(ParsedChartCommandType::BranchNormal);
 					} break;
 					case Key::Chart_E:
@@ -934,31 +955,12 @@ namespace TJA
 							pushChartCommand(ParsedChartCommandType::SENoteChange).Param.SENoteChange.Type = v;
 						break;
 					case Key::Chart_NEXTSONG: { pushChartCommand(ParsedChartCommandType::SetNextSong).Param.SetNextSong.CommaSeparatedList = in; } break;
-					case Key::Chart_DIRECTION: 
+					case Key::Chart_DIRECTION:
 					{
-						f32 scrollspeed = cachedScrollSpeed.GetRealPart();
-						auto tryParseDirection = [&](std::string_view in, Complex* out)
-						{
-							i32 direction = 0;
-							if (!ASCII::TryParse(in, direction))
-								return false;
-							switch (direction)
-							{
-							case 0: *out = Complex(scrollspeed, 0.f); return true;
-							case 1: *out = Complex(0.f, -scrollspeed); return true;
-							case 2: *out = Complex(0.f, scrollspeed); return true;
-							case 3: *out = Complex(scrollspeed, -scrollspeed); return true;
-							case 4: *out = Complex(scrollspeed, scrollspeed); return true;
-							case 5: *out = Complex(-scrollspeed, 0.f); return true;
-							case 6: *out = Complex(-scrollspeed, -scrollspeed); return true;
-							case 7: *out = Complex(-scrollspeed, scrollspeed); return true;
-							default: return false;
-							}
-						};
-						if (Complex v; !tryParseDirection(in, &v))
-							outErrors.Push(lineIndex, "Invalid direction integer '%.*s'", FmtStrViewArgs(in));
-						else
-							pushChartCommand(ParsedChartCommandType::ChangeScrollSpeed).Param.ChangeScrollSpeed.Value = v;
+						ScrollDirection direction;
+						if (tryParseScrollDirection(in, &direction))
+							pushChartCommand(ParsedChartCommandType::ChangeDirection).Param.ChangeDirection.Direction = direction;
+						else outErrors.Push(lineIndex, "Invalid direction integer '%.*s'", FmtStrViewArgs(in));
 					} break;
 					case Key::Chart_SUDDEN:
 					{
@@ -1060,9 +1062,10 @@ namespace TJA
 					} break;
 					case Key::Chart_HISPEED:
 					{
-						if (!ASCII::TryParse(in, cachedHiSpeed))
+						Complex speed { 1.f, 0.f };
+						if (!ASCII::TryParse(in, speed))
 							outErrors.Push(lineIndex, "Invalid hispeed factor '%.*s'", FmtStrViewArgs(in));
-						pushChartCommand(ParsedChartCommandType::ChangeHiSpeed).Param.ChangeHiSpeed.Value = cachedHiSpeed;
+						pushChartCommand(ParsedChartCommandType::ChangeHiSpeed).Param.ChangeHiSpeed.Value = speed;
 					} break;
 					case Key::Chart_GAMETYPE:
 					{
@@ -1391,14 +1394,10 @@ namespace TJA
 			}
 
 			// Better to be explicit
-			if (!course.Metadata.BALLOON.empty() /* || !course.Metadata.BALLOON_Normal.empty() || !course.Metadata.BALLOON_Expert.empty() || !course.Metadata.BALLOON_Master.empty() */)
-				appendBalloonProperyLine(out, Key::Course_BALLOON, course.Metadata.BALLOON); // necessary for branched charts as branched BALLOON headers are not handled consistently across all simulators
-			// if (!course.Metadata.BALLOON_Normal.empty() || !course.Metadata.BALLOON_Expert.empty() || !course.Metadata.BALLOON_Master.empty())
-			// {
-			// 	appendBalloonProperyLine(out, Key::Course_BALLOONNOR, course.Metadata.BALLOON_Normal);
-			// 	appendBalloonProperyLine(out, Key::Course_BALLOONEXP, course.Metadata.BALLOON_Expert);
-			// 	appendBalloonProperyLine(out, Key::Course_BALLOONMAS, course.Metadata.BALLOON_Master);
-			// }
+			if (!course.Metadata.BALLOON.empty()) appendBalloonProperyLine(out, Key::Course_BALLOON, course.Metadata.BALLOON);
+			if (!course.Metadata.BALLOON_Normal.empty()) appendBalloonProperyLine(out, Key::Course_BALLOONNOR, course.Metadata.BALLOON_Normal);
+			if (!course.Metadata.BALLOON_Expert.empty()) appendBalloonProperyLine(out, Key::Course_BALLOONEXP, course.Metadata.BALLOON_Expert);
+			if (!course.Metadata.BALLOON_Master.empty()) appendBalloonProperyLine(out, Key::Course_BALLOONMAS, course.Metadata.BALLOON_Master);
 
 			// if (shouldEmitCourseMetadata(&ParsedCourseMetadata::SCOREINIT, &ParsedCourseMetadata::SCOREDIFF)) {
 			// 	appendProperyLine(out, Key::Course_SCOREINIT, (course.Metadata.SCOREINIT == 0) ? "" : std::string_view(buffer, sprintf_s(buffer, "%d", course.Metadata.SCOREINIT)));
@@ -1447,11 +1446,8 @@ namespace TJA
 					for (const NoteType note : command.Param.MeasureNotes.Notes)
 						out += noteTypeToChar(note);
 
-					if (ArrayItToIndex(&command, &course.ChartCommands[0]) + 1 < course.ChartCommands.size())
-					{
-						if ((&command + 1)->Type != ParsedChartCommandType::MeasureEnd)
-							appendLine(out, "");
-					}
+					if (i + 1 == course.ChartCommands.size() || course.ChartCommands[i + 1].Type != ParsedChartCommandType::MeasureEnd)
+						appendLine(out, "");
 				} break;
 				case ParsedChartCommandType::MeasureEnd: { appendLine(out, ","); } break;
 				case ParsedChartCommandType::ChangeTimeSignature:
@@ -1484,7 +1480,7 @@ namespace TJA
 				} break;
 				case ParsedChartCommandType::BranchStart:
 				{
-					appendCommandLine(out, Key::Chart_BRANCHSTART, std::string_view(buffer, sprintf_s(buffer, "%c,%d,%d", BranchConditionToChar(command.Param.BranchStart.Condition), command.Param.BranchStart.RequirementExpert, command.Param.BranchStart.RequirementMaster)));
+					appendCommandLine(out, Key::Chart_BRANCHSTART, command.Param.RawLine);
 				} break;
 				case ParsedChartCommandType::BranchNormal:
 				{
@@ -1537,7 +1533,7 @@ namespace TJA
 				} break;
 				case ParsedChartCommandType::ChangeDirection:
 				{
-					// TODO: DEPRECATED
+					appendCommandLine(out, Key::Chart_DIRECTION, std::to_string(EnumToIndex(command.Param.ChangeDirection.Direction)));
 				} break;
 				case ParsedChartCommandType::SetSudden:
 				{
@@ -1568,7 +1564,7 @@ namespace TJA
 		}
 	}
 
-	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, std::string* error)
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, std::string* error, TimeSignature initialMeter)
 	{
 		struct TempCommand { Beat TimeWithinMeasure; ParsedChartCommand ParsedCommand; size_t Order = SIZE_MAX; };
 		std::vector<TempCommand> tempBuffer;
@@ -1576,7 +1572,7 @@ namespace TJA
 
 		outCommands.reserve(inMeasures.size() * 4);
 
-		TimeSignature lastSignature = DefaultTimeSignature;
+		TimeSignature lastSignature = initialMeter;
 		for (const ConvertedMeasure& inMeasure : inMeasures)
 		{
 			const auto& meters = inMeasure.Layout.Meters;
@@ -1771,7 +1767,7 @@ namespace TJA
 		return true;
 	}
 
-	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse)
+	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse, const TimeSignature* branchMeter)
 	{
 		ConvertedCourse out = {};
 		out.MainMetadata = inContent.Metadata;
@@ -1785,7 +1781,7 @@ namespace TJA
 		// Count all slots, including rests, without allocating an event for each rest.
 		{
 			ConvertedMeasure* currentMeasure = &out.Measures.emplace_back();
-			currentMeasure->TimeSignature = DefaultTimeSignature;
+			currentMeasure->TimeSignature = branchMeter ? *branchMeter : DefaultTimeSignature;
 
 			for (const ParsedChartCommand& command : inCourse.ChartCommands)
 			{
@@ -1799,7 +1795,7 @@ namespace TJA
 			// last symbol of a nonempty bar belongs to the next bar.
 			currentMeasure = out.Measures.data();
 			size_t consumed = 0;
-			TimeSignature active = DefaultTimeSignature;
+			TimeSignature active = currentMeasure->TimeSignature;
 			for (const auto& command : inCourse.ChartCommands)
 			{
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
@@ -1851,7 +1847,7 @@ namespace TJA
 					auto& layout = (atEnd ? currentMeasure + 1 : currentMeasure)->Layout;
 					const auto offset = atEnd ? Beat::Zero() : currentTimeWithinMeasure;
 					layout.Order.emplace_back(offset, command.Type);
-					if (command.Type == ParsedChartCommandType::ChangeTimeSignature)
+					if (command.Type == ParsedChartCommandType::ChangeTimeSignature && command.SourceLine >= 0)
 						layout.Meters.push_back({ offset, command.Param.ChangeTimeSignature.Value, command.Param.RawLine });
 				}
 				if (command.Type == ParsedChartCommandType::MeasureEnd)
@@ -1859,6 +1855,11 @@ namespace TJA
 					currentMeasure++;
 					currentTimeWithinMeasure = Beat::Zero();
 					currentNotesInMeasure = 0;
+				}
+				else if (branchMeter && command.Type != ParsedChartCommandType::MeasureNotes && command.Type != ParsedChartCommandType::ChangeTimeSignature)
+				{
+					// Preserve route-local commands, including their order at a join.
+					currentMeasure->ExtraCommands.emplace_back(currentTimeWithinMeasure, command);
 				}
 				else if (command.Type == ParsedChartCommandType::ChangeTempo)
 				{

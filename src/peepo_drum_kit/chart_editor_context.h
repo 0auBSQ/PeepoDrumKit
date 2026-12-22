@@ -7,10 +7,18 @@
 #include "audio/audio_engine.h"
 #include "audio/audio_waveform.h"
 #include <set>
+#include <optional>
 #include <unordered_map>
 
 namespace PeepoDrumKit
 {
+	struct ChartTimeline;
+	struct ChartContext;
+	void DrawBranchEvents(ChartContext& context, ChartTimeline& timeline);
+	void DrawBranchInspector(ChartContext& context, size_t index);
+	std::string BranchCaption(const BranchRange& area);
+	inline constexpr const char* BranchNames[] = { "Normal", "Expert", "Master" };
+
 	struct BeatAndTime { Beat Beat; Time Time; };
 
 	// NOTE: Essentially the shared data between all the chart editor components, split into a separate file away from the chart editor to avoid circular #includes
@@ -23,6 +31,40 @@ namespace PeepoDrumKit
 
 		ChartCourse* ChartSelectedCourse = nullptr;
 		BranchType ChartSelectedBranch = BranchType::Normal;
+		size_t SelectedArea = SIZE_MAX;
+		bool FocusBranchEvents = false;
+		bool FocusBranchInspector = false;
+		void OpenBranchEvents() { FocusBranchEvents = true; }
+		std::string BranchMessage;
+
+		void SetBranchFromSelection(bool resize);
+		void RemoveBranches(size_t index, std::unique_ptr<Undo::Command> other = nullptr);
+		bool HasBranchCommand(Beat beat, TJA::ParsedChartCommandType kind) const;
+		void EditBranchGoGo(Beat start, Beat end, bool remove);
+		void InsertBranchEvents(const std::vector<GenericListStructWithType>& items, std::unique_ptr<Undo::Command> other);
+		void EditBranchCommand(Beat beat, TJA::ParsedChartCommand command, bool remove, bool shared = false);
+		BranchType EditableBranch(Beat beat) const { return ChartSelectedCourse->BranchAt(beat) ? ChartSelectedBranch : BranchType::Normal; }
+
+		struct PreviewCache
+		{
+			u64 Revision;
+			std::unique_ptr<ChartCourse> Course;
+		};
+		mutable std::unordered_map<const ChartCourse*, std::array<PreviewCache, 3>> PreviewCourses;
+		ChartCourse& Preview(ChartCourse& source, BranchType route) const
+		{
+			if (source.Branches.empty()) return source;
+			auto& preview = PreviewCourses[&source][EnumToIndex(route)];
+			if (!preview.Course || preview.Revision != Undo.Revision)
+			{
+				preview.Revision = Undo.Revision;
+				if (!preview.Course) preview.Course = std::make_unique<ChartCourse>();
+				source.ProjectBranch(route, *preview.Course);
+			}
+			return *preview.Course;
+		}
+
+		const ChartCourse& ActiveLane() const { return Preview(*ChartSelectedCourse, ChartSelectedBranch); }
 
 		b8 CompareMode = false;
 		std::unordered_map<const ChartCourse*, std::set<BranchType>> ChartsCompared; // should always include ChartSelected
@@ -71,10 +113,10 @@ namespace PeepoDrumKit
 		Undo::UndoHistory Undo;
 
 	public:
-		inline Time BeatToTime(Beat beat) const { return ChartSelectedCourse->TempoMap.BeatToTime(beat); }
-		inline Beat TimeToBeat(Time time) const { return ChartSelectedCourse->TempoMap.TimeToBeat(time); }
-		inline Beat TimeToBeat(Time time, bool truncTo0) const { return ChartSelectedCourse->TempoMap.TimeToBeat(time, truncTo0); }
-		inline Complex BeatAndTimeToHBScrollBeatTick(Beat beat, Time time) const { return ChartSelectedCourse->TempoMap.BeatAndTimeToHBScrollBeatTick(beat, time); }
+		inline Time BeatToTime(Beat beat) const { return ActiveLane().TempoMap.BeatToTime(beat); }
+		inline Beat TimeToBeat(Time time) const { return ActiveLane().TempoMap.TimeToBeat(time); }
+		inline Beat TimeToBeat(Time time, bool truncTo0) const { return ActiveLane().TempoMap.TimeToBeat(time, truncTo0); }
+		inline Complex BeatAndTimeToHBScrollBeatTick(Beat beat, Time time) const { return ActiveLane().TempoMap.BeatAndTimeToHBScrollBeatTick(beat, time); }
 
 		Time GetUsedDuration() const { return GetUsedDuration(*ChartSelectedCourse); }
 		Time GetUsedDurationFast() const { return GetUsedDurationFast(*ChartSelectedCourse); }
@@ -92,6 +134,10 @@ namespace PeepoDrumKit
 			// Read the old tempo map and song offset before releasing the courses that own them.
 			const Time cursorTime = ChartSelectedCourse ? GetCursorTime() : Time::Zero();
 			Undo.ClearAll();
+			PreviewCourses.clear();
+			FocusBranchEvents = FocusBranchInspector = false;
+			BranchMessage.clear();
+			SelectedArea = SIZE_MAX;
 			RangeSelection = {};
 			ChartsCompared.clear();
 			ChartSelectedCourse = nullptr;
@@ -106,6 +152,13 @@ namespace PeepoDrumKit
 			SetCursorTime(cursorTime);
 		}
 
+		BranchType PreviewRoute(const ChartCourse* course) const
+		{
+			if (course == ChartSelectedCourse) return ChartSelectedBranch;
+			auto it = ChartsCompared.find(course);
+			return it != ChartsCompared.end() && !it->second.empty() ? *it->second.begin() : BranchType::Normal;
+		}
+
 		b8 IsChartCompared(const ChartCourse* course, BranchType branch) const
 		{
 			auto it = ChartsCompared.find(course);
@@ -116,12 +169,15 @@ namespace PeepoDrumKit
 		{
 			if (course == ChartSelectedCourse && branch == ChartSelectedBranch)
 				return;
+			const bool sameCourse = ChartSelectedCourse == course;
 			const Time cursorTime = !ChartSelectedCourse ? Time::Zero() : GetCursorTime();
+			if (ChartSelectedCourse != course) { SelectedArea = SIZE_MAX; FocusBranchEvents = FocusBranchInspector = false; BranchMessage.clear(); }
 			ChartSelectedCourse = course;
 			ChartSelectedBranch = branch;
-			SetCursorTime(cursorTime); // fix time jumping if timing is different
+			if (sameCourse && !GetIsPlayback()) SetCursorBeat(CursorBeatWhilePaused);
+			else SetCursorTime(cursorTime);
 			if (CompareMode)
-				ChartsCompared[course].insert(branch);
+				ChartsCompared[course] = { branch };
 			else if (!IsChartCompared(course, branch))
 				ResetChartsCompared();
 		}
@@ -147,7 +203,7 @@ namespace PeepoDrumKit
 			else
 			{
 				SongVoice.SetIsPlaying(false);
-				CursorBeatWhilePaused = ChartSelectedCourse->TempoMap.TimeToBeat((SongVoice.GetPosition() + Chart.SongOffset));
+				CursorBeatWhilePaused = ActiveLane().TempoMap.TimeToBeat((SongVoice.GetPosition() + Chart.SongOffset));
 				SfxVoicePool.PauseAllFutureVoices();
 			}
 		}
@@ -157,7 +213,7 @@ namespace PeepoDrumKit
 			if (SongVoice.GetIsPlaying())
 				return (SongVoice.GetPositionSmooth() + Chart.SongOffset);
 			else
-				return ChartSelectedCourse->TempoMap.BeatToTime(CursorBeatWhilePaused);
+				return ActiveLane().TempoMap.BeatToTime(CursorBeatWhilePaused);
 		}
 
 		inline Beat GetCursorBeat() const
@@ -168,7 +224,7 @@ namespace PeepoDrumKit
 		inline Beat GetCursorBeat(bool truncTo0) const
 		{
 			if (SongVoice.GetIsPlaying())
-				return ChartSelectedCourse->TempoMap.TimeToBeat((SongVoice.GetPositionSmooth() + Chart.SongOffset), truncTo0);
+				return ActiveLane().TempoMap.TimeToBeat((SongVoice.GetPositionSmooth() + Chart.SongOffset), truncTo0);
 			else
 				return CursorBeatWhilePaused;
 		}
@@ -181,7 +237,7 @@ namespace PeepoDrumKit
 
 		inline BeatAndTime GetCursorBeatAndTime(bool truncTo0) const
 		{
-			return GetCursorBeatAndTime(ChartSelectedCourse, truncTo0);
+			return GetCursorBeatAndTime(&ActiveLane(), truncTo0);
 		}
 
 		inline BeatAndTime GetCursorBeatAndTime(const ChartCourse* course, bool truncTo0) const
@@ -194,13 +250,13 @@ namespace PeepoDrumKit
 		{
 			SongVoice.SetPosition(newTime - Chart.SongOffset);
 			CursorNonSmoothTimeThisFrame = CursorNonSmoothTimeLastFrame = newTime;
-			CursorBeatWhilePaused = ChartSelectedCourse->TempoMap.TimeToBeat(newTime);
+			CursorBeatWhilePaused = ActiveLane().TempoMap.TimeToBeat(newTime);
 			CursorTimeOnPlaybackStart = newTime;
 		}
 
 		inline void SetCursorBeat(Beat newBeat)
 		{
-			const Time newTime = ChartSelectedCourse->TempoMap.BeatToTime(newBeat);
+			const Time newTime = ActiveLane().TempoMap.BeatToTime(newBeat);
 			SongVoice.SetPosition(newTime - Chart.SongOffset);
 			CursorNonSmoothTimeThisFrame = CursorNonSmoothTimeLastFrame = newTime;
 			CursorBeatWhilePaused = newBeat;
