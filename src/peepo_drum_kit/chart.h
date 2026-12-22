@@ -533,12 +533,6 @@ namespace PeepoDrumKit
 		inline auto& GetNotes(BranchType branch) { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
 		inline auto& GetNotes(BranchType branch) const { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
 
-		TJA::GameType GameTypeAt(Beat beat) const
-		{
-			const auto* change = GameTypeChanges.TryFindLastAtBeat(beat);
-			return change ? change->Type : FallbackEvent<GameTypeChange>.Type;
-		}
-
 		void RecalculateNoteStates()
 		{
 			for (BranchType branch = BranchType::Normal; branch < BranchType::Count; IncrementEnum(branch))
@@ -1532,6 +1526,19 @@ namespace PeepoDrumKit
 	{
 		return TryDo<Tags...>(std::forward<FAction>(action), std::forward<ChartCourseT>(c), std::forward<ForEachChartItemDataT>(data).List, std::forward<ForEachChartItemDataT>(data).Index, std::forward<Args>(args)...);
 	}
+
+	template <GenericList List, b8 Inclusive = true, b8 PreferLatest = true>
+	auto LastEventAtAndDefault(const ChartCourse& course, Beat beat) -> std::tuple<const GenericListItemType<List>*, const GenericListItemType<List>&>
+	{
+		const auto* pEvent = get<List>(course).TryFindLastAtBeat<Inclusive, PreferLatest>(beat);
+		if (pEvent)
+			return { pEvent, *pEvent };
+		return { nullptr, FallbackEvent<GenericListItemType<List>> };
+	}
+	template <GenericList List, b8 Inclusive = true, b8 PreferLatest = true>
+	const auto* LastEventAt(const ChartCourse& course, Beat beat) { return std::get<0>(LastEventAtAndDefault<List, Inclusive, PreferLatest>(course, beat)); }
+	template <GenericList List, b8 Inclusive = true, b8 PreferLatest = true>
+	const auto& LastEventAtOrDefault(const ChartCourse& course, Beat beat) { return std::get<1>(LastEventAtAndDefault<List, Inclusive, PreferLatest>(course, beat)); }
 
 	struct ForEachChartItemData
 	{

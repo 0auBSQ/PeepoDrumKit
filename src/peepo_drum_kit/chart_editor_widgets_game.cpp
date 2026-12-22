@@ -1074,7 +1074,7 @@ namespace PeepoDrumKit
 			const Beat drummrollHitInterval = GetGridBeatSnap(*Settings.General.DrumrollAutoHitBarDivision);
 			for (auto it = ReverseNoteDrawBuffer.rbegin(); it != ReverseNoteDrawBuffer.rend(); it++)
 			{
-				const auto game = course->GameTypeAt(it->OriginalNote->BeatTime);
+				const auto game = LastEventAtOrDefault<GenericList::GameTypeChanges>(*course, it->OriginalNote->BeatTime).Type;
 				const auto hit = GetBongoHit(it->OriginalNote->Type, game);
 				const Time timeSinceHit = TimeSinceNoteHit(it->Time, cursorTimeOrAnimated);
 				vec2 laneHeadDisplay = it->LaneHead;

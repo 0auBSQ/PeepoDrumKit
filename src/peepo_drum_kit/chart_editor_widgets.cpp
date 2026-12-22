@@ -798,7 +798,7 @@ namespace PeepoDrumKit
 					_bombCount += IsBombNote(note.Type);
 					if (!IsComboNote(note.Type)) continue;
 					++_maxCombo;
-					switch (GetBongoHit(note.Type, course.GameTypeAt(note.BeatTime)))
+					switch (GetBongoHit(note.Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, note.BeatTime).Type))
 					{
 					case BongoHit::Red: ++red; break;
 					case BongoHit::Yellow: ++yellow; break;
@@ -2116,7 +2116,7 @@ namespace PeepoDrumKit
 							// All Bongo hits have the same size.
 							bool hasBongo = false;
 							for (const auto& item : SelectedItems)
-								if (course.GameTypeAt(item.MemberValues.BeatStart()) == TJA::GameType::Konga) { hasBongo = true; break; }
+								if (LastEventAtOrDefault<GenericList::GameTypeChanges>(course, item.MemberValues.BeatStart()).Type == TJA::GameType::Konga) { hasBongo = true; break; }
 							if (hasBongo) break;
 							Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_PROP_NOTE_TYPE_SIZE"), [&]
 							{
@@ -2742,8 +2742,8 @@ namespace PeepoDrumKit
 				const b8 disallowRemoveButton = (cursorBeat < Beat::Zero()) || context.GetIsPlayback();
 				const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeat < Beat::Zero());
 
-				const TempoChange* tempoChangeAtCursor = course.TempoMap.Tempo.TryFindLastAtBeat(cursorBeat);
-				const Tempo tempoAtCursor = (tempoChangeAtCursor != nullptr) ? tempoChangeAtCursor->Tempo : FallbackEvent<TempoChange>.Tempo;
+				const auto [tempoChangeAtCursor, tempoChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::TempoChanges>(course, cursorBeat);
+				const Tempo tempoAtCursor = tempoChangeAtCursorOrDefault.Tempo;
 				auto insertOrUpdateCursorTempoChange = [&](Tempo newTempo)
 				{
 					if (tempoChangeAtCursor == nullptr || tempoChangeAtCursor->Beat != cursorBeat)
@@ -2791,8 +2791,8 @@ namespace PeepoDrumKit
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_TIME_SIGNATURE"), [&]
 				{
-					const TimeSignatureChange* signatureChangeAtCursor = course.TempoMap.Signature.TryFindLastAtBeat(cursorBeat);
-					const TimeSignature signatureAtCursor = (signatureChangeAtCursor != nullptr) ? signatureChangeAtCursor->Signature : FallbackEvent<TimeSignatureChange>.Signature;
+					const auto [signatureChangeAtCursor, signatureChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::SignatureChanges>(course, cursorBeat);
+					const TimeSignature signatureAtCursor = signatureChangeAtCursorOrDefault.Signature;
 					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
 					auto insertOrUpdateCursorSignatureChange = [&](TimeSignature newSignature)
 					{
@@ -2841,8 +2841,8 @@ namespace PeepoDrumKit
 					Gui::PopID();
 				});
 
-				const ScrollChange* scrollChangeChangeAtCursor = course.ScrollChanges.TryFindLastAtBeat(cursorBeat);
-				const Complex scrollSpeedAtCursor = (scrollChangeChangeAtCursor != nullptr) ? scrollChangeChangeAtCursor->ScrollSpeed : FallbackEvent<ScrollChange>.ScrollSpeed;
+				const auto [scrollChangeChangeAtCursor, scrollChangeChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::ScrollChanges>(course, cursorBeat);
+				const Complex scrollSpeedAtCursor = scrollChangeChangeAtCursorOrDefault.ScrollSpeed;
 				auto insertOrUpdateCursorScrollSpeedChange = [&](Complex newScrollSpeed)
 				{
 					if (scrollChangeChangeAtCursor == nullptr || scrollChangeChangeAtCursor->BeatTime != cursorBeat)
@@ -2906,7 +2906,8 @@ namespace PeepoDrumKit
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_BAR_LINE_VISIBILITY"), [&]
 				{
-					const BarLineChange* barLineChangeAtCursor = course.BarLineChanges.TryFindLastAtBeat(cursorBeat);
+					const auto [barLineChangeAtCursor, barLineChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::BarLineChanges>(course, cursorBeat);
+					b8 isVisible = barLineChangeAtCursorOrDefault.IsVisible;
 					auto insertOrUpdateCursorBarLineChange = [&](i8 newVisibility)
 					{
 						if (barLineChangeAtCursor == nullptr || barLineChangeAtCursor->BeatTime != cursorBeat)
@@ -2917,7 +2918,6 @@ namespace PeepoDrumKit
 
 					Gui::BeginDisabled(disableEditingAtPlayCursor);
 					Gui::SetNextItemWidth(-1.0f);
-					b8 isVisible = (barLineChangeAtCursor != nullptr) ? barLineChangeAtCursor->IsVisible : FallbackEvent<BarLineChange>.IsVisible;
 					if (i8 v = isVisible ? 0 : 1; GuiEnumLikeButtons("##OnOffBarLineAtCursor", &v, UI_Str("BAR_LINE_VISIBILITY_VISIBLE"), UI_Str("BAR_LINE_VISIBILITY_HIDDEN")))
 						insertOrUpdateCursorBarLineChange(v);
 
@@ -2947,7 +2947,7 @@ namespace PeepoDrumKit
 				{
 					auto& changes = course.GameTypeChanges;
 					const bool atCursor = changes.TryFindExactAtBeat(cursorBeat) != nullptr;
-					auto type = course.GameTypeAt(cursorBeat);
+					auto type = LastEventAtOrDefault<GenericList::GameTypeChanges>(course, cursorBeat).Type;
 					Gui::PushID(&changes);
 					Gui::BeginDisabled(disableEditingAtPlayCursor);
 					Gui::SetNextItemWidth(-1.0f);
@@ -2975,7 +2975,8 @@ namespace PeepoDrumKit
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_SCROLL_TYPE"), [&]
 				{
-						const ScrollType* ScrollTypeAtCursor = course.ScrollTypes.TryFindLastAtBeat(cursorBeat);
+						const auto [ScrollTypeAtCursor, ScrollTypeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::ScrollType>(course, cursorBeat);
+						ScrollMethod v = ScrollTypeAtCursorOrDefault.Method;
 						auto insertOrUpdateCursorScrollType = [&](ScrollMethod newMethod)
 						{
 							if (ScrollTypeAtCursor == nullptr || ScrollTypeAtCursor->BeatTime != cursorBeat)
@@ -2986,7 +2987,7 @@ namespace PeepoDrumKit
 
 						Gui::BeginDisabled(disableEditingAtPlayCursor);
 						Gui::SetNextItemWidth(-1.0f);
-						if (ScrollMethod v = (ScrollTypeAtCursor != nullptr) ? ScrollTypeAtCursor->Method : FallbackEvent<ScrollType>.Method; GuiEnumLikeButtons("##ScrollTypeAtCursor", &v, UI_Str("SCROLL_TYPE_NMSCROLL"), UI_Str("SCROLL_TYPE_HBSCROLL"), UI_Str("SCROLL_TYPE_BMSCROLL")))
+						if (GuiEnumLikeButtons("##ScrollTypeAtCursor", &v, UI_Str("SCROLL_TYPE_NMSCROLL"), UI_Str("SCROLL_TYPE_HBSCROLL"), UI_Str("SCROLL_TYPE_BMSCROLL")))
 							insertOrUpdateCursorScrollType(v);
 
 						Gui::PushID(&course.ScrollTypes);
@@ -2998,7 +2999,7 @@ namespace PeepoDrumKit
 						else
 						{
 							if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-								insertOrUpdateCursorScrollType((ScrollTypeAtCursor != nullptr) ? ScrollTypeAtCursor->Method : FallbackEvent<ScrollType>.Method);
+								insertOrUpdateCursorScrollType(ScrollTypeAtCursorOrDefault.Method);
 						}
 						Gui::EndDisabled();
 
@@ -3011,8 +3012,8 @@ namespace PeepoDrumKit
 						Gui::PopID();
 				});
 
-				const HiSpeedChange* hiSpeedChangeChangeAtCursor = course.TempoMap.HiSpeed.TryFindLastAtBeat(cursorBeat);
-				const Complex hiSpeedAtCursor = (hiSpeedChangeChangeAtCursor != nullptr) ? hiSpeedChangeChangeAtCursor->HiSpeed : FallbackEvent<HiSpeedChange>.HiSpeed;
+				const auto [hiSpeedChangeChangeAtCursor, hiSpeedChangeChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::HiSpeedChanges>(course, cursorBeat);
+				const Complex hiSpeedAtCursor = hiSpeedChangeChangeAtCursorOrDefault.HiSpeed;
 				auto insertOrUpdateCursorHiSpeedChange = [&](Complex newHiSpeed)
 				{
 					if (hiSpeedChangeChangeAtCursor == nullptr || hiSpeedChangeChangeAtCursor->Beat != cursorBeat)
@@ -3073,9 +3074,9 @@ namespace PeepoDrumKit
 					Gui::PopID();
 				});
 
-				const JPOSScrollChange* JPOSScrollChangeAtCursor = course.JPOSScrollChanges.TryFindLastAtBeat(cursorBeat);
-				const Complex JPOSScrollMoveAtCursor = (JPOSScrollChangeAtCursor != nullptr) ? JPOSScrollChangeAtCursor->Move : FallbackEvent<JPOSScrollChange>.Move;
-				const f32 JPOSScrollDurationAtCursor = (JPOSScrollChangeAtCursor != nullptr) ? JPOSScrollChangeAtCursor->Duration : FallbackEvent<JPOSScrollChange>.Duration;
+				const auto [JPOSScrollChangeAtCursor, JPOSScrollChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::JPOSScroll>(course, cursorBeat);
+				const Complex JPOSScrollMoveAtCursor = JPOSScrollChangeAtCursorOrDefault.Move;
+				const f32 JPOSScrollDurationAtCursor = JPOSScrollChangeAtCursorOrDefault.Duration;
 				auto insertOrUpdateCursorJPOSScrollChange = [&](Complex newMove, f32 newDuration)
 				{
 					if (JPOSScrollChangeAtCursor == nullptr || JPOSScrollChangeAtCursor->BeatTime != cursorBeat)
@@ -3159,10 +3160,10 @@ namespace PeepoDrumKit
 					Gui::PopID();
 				});
 
-				const SuddenChange* SuddenChangeAtCursor = course.SuddenChanges.TryFindLastAtBeat(cursorBeat);
-				const Time SuddenAppearanceOffsetAtCursor = (SuddenChangeAtCursor != nullptr) ? SuddenChangeAtCursor->AppearanceOffset : FallbackEvent<SuddenChange>.AppearanceOffset;
-				const Time SuddenMovementOffsetAtCursor = (SuddenChangeAtCursor != nullptr) ? SuddenChangeAtCursor->MovementOffset : FallbackEvent<SuddenChange>.MovementOffset;
-				const b8 SuddenHideRollAtCursor = (SuddenChangeAtCursor != nullptr) ? SuddenChangeAtCursor->HideRoll : FallbackEvent<SuddenChange>.HideRoll;
+				const auto [SuddenChangeAtCursor, SuddenChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::Sudden>(course, cursorBeat);
+				const Time SuddenAppearanceOffsetAtCursor = SuddenChangeAtCursorOrDefault.AppearanceOffset;
+				const Time SuddenMovementOffsetAtCursor = SuddenChangeAtCursorOrDefault.MovementOffset;
+				const b8 SuddenHideRollAtCursor = SuddenChangeAtCursorOrDefault.HideRoll;
 				auto insertOrUpdateCursorSudden = [&](Time newAppearanceOffset, Time newMovementOffset, b8 newHideRoll)
 				{
 					if (SuddenChangeAtCursor == nullptr || SuddenChangeAtCursor->BeatTime != cursorBeat)
@@ -3376,7 +3377,7 @@ namespace PeepoDrumKit
 			});
 
 			const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
-			const LyricChange* lyricChangeAtCursor = context.ChartSelectedCourse->Lyrics.TryFindLastAtBeat(cursorBeat);
+			const LyricChange* lyricChangeAtCursor = LastEventAt<GenericList::Lyrics>(course, cursorBeat);
 			Gui::BeginDisabled(cursorBeat < Beat::Zero());
 
 			static constexpr auto guiDoubleButton = [](cstr labelA, cstr labelB) -> i32

@@ -378,7 +378,7 @@ namespace PeepoDrumKit
 		{
 			if (!in.Courses[0]->TempoMap.Tempo.empty())
 			{
-				const TempoChange* initialTempo = in.Courses[0]->TempoMap.Tempo.TryFindLastAtBeat(Beat::Zero());
+				const TempoChange* initialTempo = LastEventAt<GenericList::TempoChanges>(*in.Courses[0], Beat::Zero());
 				out.Metadata.BPM = hasInitialCommand(*in.Courses[0], TJA::ParsedChartCommandType::ChangeTempo) ? in.ImportedBPM :
 					(initialTempo != nullptr) ? initialTempo->Tempo : FallbackTempo;
 			}
