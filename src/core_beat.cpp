@@ -140,6 +140,15 @@ namespace
 	u64 Magnitude(i64 n) { return n < 0 ? 0 - static_cast<u64>(n) : static_cast<u64>(n); }
 }
 
+template <typename BeatT, expect_type_t<BeatT, Beat, LargeBeat> = true>
+std::string GetSimplifiedAddSubFractionValue(b8 isNegative, BeatT beatAbs)
+{
+	auto strValue = (isNegative ? "-" : "+") + std::to_string(beatAbs.BeatsFraction()); // always signed
+	if (strValue.size() > 3 /* +0. / -0. */ && strValue.substr(1, 2) == "0." && strValue.find('e') == strValue.npos)
+		strValue.erase(0, 2 /* +0 / -0 */);
+	return strValue;
+}
+
 // Large values are rare (e.g. a long succession of coprime meters). Intern
 // canonical values for the process lifetime so undo snapshots and raw event
 // unions can safely share an immutable value, including across import threads.
@@ -181,6 +190,45 @@ struct LargeBeat
 		return LargeBeat{ a.Negative, left - right, a.D * b.D }.Store();
 	}
 
+	f64 BeatsFraction() const
+	{
+		if (N.ZeroAndEmpty())
+			return 0;
+		const auto power = static_cast<f64>(N.Digits.size()) - static_cast<f64>(D.Digits.size());
+		return (Negative ? -1 : 1) * N.Leading() / D.Leading() * std::pow(f64(Natural::Base), power);
+	}
+
+	std::string ToString(b8 withWholePart = false, b8 withFractionValue = false) const
+	{
+		const auto sign = (Negative ? "-" : "");
+		if (withWholePart) {
+			const auto whole = WholePart();
+			const auto frac = FractionPart(whole);
+			if (withFractionValue) {
+				return sign + whole.N.ToString()
+					+ GetSimplifiedAddSubFractionValue(Negative, frac) + " (" + frac.N.ToString() + "/" + frac.D.ToString() + ')';
+			}
+			return sign + whole.N.ToString()
+				+ (Negative ? '-' : '+') + frac.N.ToString() + "/" + frac.D.ToString();
+		}
+		if (withFractionValue)
+			return sign + std::to_string(BeatsFraction()) + " (" + N.ToString() + "/" + D.ToString() + ')';
+		return sign + N.ToString() + "/" + D.ToString();
+	}
+
+	LargeBeat WholePart() const
+	{
+		Natural r;
+		const auto q = N.Divide(D, r);
+		return { Negative, q, 1 };
+	}
+
+	LargeBeat FractionPart(const LargeBeat& wholePart) const
+	{
+		return { Negative, N - wholePart.N * D, D };
+	}
+	LargeBeat FractionPart() const { return FractionPart(WholePart()); }
+
 	// manual simplification methods
 	void Simplify()
 	{
@@ -206,12 +254,47 @@ Beat Beat::FromFraction(i64 n, i64 d)
 	return { n / g, d / g - 1 };
 }
 
-std::string Beat::ToString() const
+static i64 WholePart(Beat value)
+{
+	if (value.IsOpenEnd()) return INT64_MAX;
+	if (!value.IsLarge()) return value.Numerator() / value.Denominator();
+	auto v = LargeBeat::Get(value).WholePart();
+	return (v.Negative ? -1 : 1) * static_cast<i64>(std::min<u64>(INT64_MAX, v.N.Small()));
+}
+
+static Beat FractionPart(Beat value, i64 wholePart)
+{
+	if (value.IsOpenEnd()) return value;
+	return value - Beat::FromBeats(wholePart);
+}
+
+static Beat FractionPart(Beat value)
+{
+	return FractionPart(value, WholePart(value));
+}
+
+std::string Beat::ToString(b8 withWholePart, b8 withFractionValue) const
 {
 	if (IsOpenEnd()) return "open";
-	if (!IsLarge()) return std::to_string(Num) + "/" + std::to_string(Denominator());
-	const auto value = LargeBeat::Get(*this);
-	return (value.Negative ? "-" : "") + value.N.ToString() + "/" + value.D.ToString();
+	if (!IsLarge()) {
+		if (withWholePart) {
+			const auto sign = (Num < 0 ? "-" : "");
+			const auto whole = WholePart(*this);
+			const auto wholeAbs = abs(whole);
+			const auto fracAbs = abs(FractionPart(*this, whole));
+			if (withFractionValue) {
+				return sign + std::to_string(wholeAbs)
+					+ GetSimplifiedAddSubFractionValue(Num < 0, fracAbs) + " (" + std::to_string(fracAbs.Num) + "/" + std::to_string(fracAbs.Denominator()) + ')';
+			}
+			return sign + std::to_string(wholeAbs)
+				+ (Num < 0 ? '-' : '+') + std::to_string(fracAbs.Num) + "/" + std::to_string(fracAbs.Denominator());
+		}
+		if (withFractionValue) {
+			return std::to_string(BeatsFraction()) + " (" + std::to_string(Num) + "/" + std::to_string(Denominator()) + ')';
+		}
+		return std::to_string(Num) + "/" + std::to_string(Denominator());
+	}
+	return LargeBeat::Get(*this).ToString(withWholePart, withFractionValue);
 }
 
 bool Beat::TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat)
@@ -247,9 +330,7 @@ f64 Beat::BeatsFraction() const
 {
 	if (IsOpenEnd()) return std::numeric_limits<f64>::infinity();
 	if (!IsLarge()) return static_cast<f64>(Num) / static_cast<f64>(Denominator());
-	const auto v = LargeBeat::Get(*this);
-	const auto power = static_cast<f64>(v.N.Digits.size()) - static_cast<f64>(v.D.Digits.size());
-	return (v.Negative ? -1 : 1) * v.N.Leading() / v.D.Leading() * std::pow(f64(Natural::Base), power);
+	return LargeBeat::Get(*this).BeatsFraction();
 }
 
 static constexpr i64 CursorDenominatorLimit = 1000000000;
@@ -346,16 +427,6 @@ Beat Beat::RatioTo(Beat b) const
 }
 
 Beat Beat::operator/(i64 divisor) const { return RatioTo(FromBeats(divisor)); }
-
-static i64 WholePart(Beat value)
-{
-	if (value.IsOpenEnd()) return INT64_MAX;
-	if (!value.IsLarge()) return value.Numerator() / value.Denominator();
-	auto v = LargeBeat::Get(value);
-	Natural r;
-	const auto q = v.N.Divide(v.D, r).Small();
-	return (v.Negative ? -1 : 1) * static_cast<i64>(std::min<u64>(INT64_MAX, q));
-}
 
 i32 Beat::operator/(Beat other) const
 {

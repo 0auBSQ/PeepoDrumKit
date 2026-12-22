@@ -144,11 +144,11 @@ namespace ASCII
 	std::string ToString(const f32& in, b8 roundTrip, int minPreDigits, int minPostDigits) { return ToStringFloating(in, roundTrip, minPreDigits, minPostDigits); }
 	std::string ToString(const f64& in, b8 roundTrip, int minPreDigits, int minPostDigits) { return ToStringFloating(in, roundTrip, minPreDigits, minPostDigits); }
 	std::string ToString(const void* in) { return ToStringPrimitive(reinterpret_cast<uintptr_t>(in), 16); }
-	std::string ToString(const Complex& in)
+	std::string ToString(const Complex& in, b8 roundTrip, int minPreDigits, int minPostDigits)
 	{
-		auto result = ToString(in.GetRealPart());
+		auto result = ToStringFloating(in.GetRealPart(), roundTrip, minPreDigits, minPostDigits);
 		const auto imag = in.GetImaginaryPart();
-		if (imag != 0) result += (imag < 0 ? "" : "+") + ToString(imag) + "i";
+		if (imag != 0) result += (imag < 0 ? "" : "+") + ToStringFloating(imag, roundTrip, minPreDigits, minPostDigits) + "i";
 		return result;
 	}
 }

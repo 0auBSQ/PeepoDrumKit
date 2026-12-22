@@ -21,7 +21,7 @@ struct Beat
 	constexpr bool IsOpenEnd() const { return DenMinusOne == -1; }
 	constexpr bool IsLarge() const { return DenMinusOne == -2; }
 	f64 BeatsFraction() const;
-	std::string ToString() const;
+	std::string ToString(b8 withWholePart = false, b8 withFractionValue = false) const;
 	static bool TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat = LegacyTicksPerBeat);
 	// The normalized components are available directly for small fractions only.
 	constexpr i64 Numerator() const { assert(DenMinusOne >= 0); return Num; }

@@ -1070,6 +1070,7 @@ namespace PeepoDrumKit
 			});
 
 			b8 balloonPopCountDrawn = false; // prevent long pop count text from overlapping with long combo text
+			b8 cursorInfoShown = false;
 			const Beat drummrollHitInterval = GetGridBeatSnap(*Settings.General.DrumrollAutoHitBarDivision);
 			for (auto it = ReverseNoteDrawBuffer.rbegin(); it != ReverseNoteDrawBuffer.rend(); it++)
 			{
@@ -1230,11 +1231,11 @@ namespace PeepoDrumKit
 								ImGui::TextUnformatted("Time: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{ return attr.Time.ToString(true); }));
 								ImGui::TextUnformatted("Internal Beat: " + fmt([&](const NoteAttr& attr, const vec2& pos)
-								{ return attr.Beat.ToString() + " beats"; }));
+								{ return attr.Beat.ToString(true, true) + " beats"; }));
 								ImGui::TextUnformatted("HBScroll Beat: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{
 									auto ticksHBScrollBeat = tempoChanges.ToHBScrollBeat(attr.Beat, attr.Time);
-									return ASCII::ToString(ticksHBScrollBeat) + " beats";
+									return ASCII::ToString(ticksHBScrollBeat, true) + " beats";
 								}));
 								ImGui::TextUnformatted("Tempo: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{ return ASCII::ToString(attr.Tempo.BPM) + " BPM"; }));
@@ -1263,6 +1264,17 @@ namespace PeepoDrumKit
 						drawBox({ hitBoxHead, TimelineSelectedNoteBoxBackgroundColor, TimelineSelectedNoteBoxBorderColor });
 						if (it->OriginalNote->BeatDuration > Beat::Zero())
 							drawBox({ hitBoxTail, TimelineSelectedNoteBoxBackgroundColor, TimelineSelectedNoteBoxBorderColor }, false);
+
+						if (!cursorInfoShown) {
+							Gui::SetCursorScreenPos(Camera.ScreenSpaceViewportRect.TL);
+							auto guiCursorX = Gui::GetCursorPosX();
+							ImGui::TextUnformatted("Current Time: " + cursorTimeOrAnimated.ToString(true));
+							Gui::SetCursorPosX(guiCursorX);
+							ImGui::TextUnformatted("Internal Beat: " + cursorBeatOrAnimatedTrunc.ToString(true, true) + " beats");
+							Gui::SetCursorPosX(guiCursorX);
+							ImGui::TextUnformatted("HBScroll Beat: " + ASCII::ToString(cursorHBScrollBeatOrAnimated, true) + " beats");
+							cursorInfoShown = true;
+						}
 
 						drawList->ChannelsSetCurrent(3);
 					}

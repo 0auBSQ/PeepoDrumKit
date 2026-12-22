@@ -314,7 +314,7 @@ namespace ASCII
 	std::string ToString(const f32& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0);
 	std::string ToString(const f64& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0);
 	std::string ToString(const void* in);
-	std::string ToString(const Complex& in);
+	std::string ToString(const Complex& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0);
 
 	// method ToString()
 	template <typename T, typename... Args, typename = decltype(std::declval<T>().ToString(std::declval<Args>()...))>
