@@ -745,7 +745,7 @@ namespace PeepoDrumKit
 			};
 
 			ChangeMultipleGenericProperties(ChartCourse* course, std::vector<Data> newData)
-				: Course(course), NewData(std::move(newData)), UpdateTempoMap(false)
+				: Course(course), NewData(std::move(newData)), UpdateTempoMap(false), UpdateNotes(false)
 			{
 				for (auto& data : NewData)
 				{

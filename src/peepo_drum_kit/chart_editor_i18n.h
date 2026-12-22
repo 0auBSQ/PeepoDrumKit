@@ -63,6 +63,7 @@ X("ACT_EDIT_UNDO",									"Undo") \
 X("ACT_EDIT_REDO",									"Redo") \
 X("ACT_EDIT_CUT",									"Cut") \
 X("ACT_EDIT_PASTE",									"Paste") \
+X("ACT_EDIT_INTERPOLATION_FUNCTIONS",				"Interpolation functions...") \
 /* file menu */ \
 X("ACT_FILE_OPEN_RECENT",							"Open Recent") \
 X("ACT_FILE_EXIT",									"Exit") \

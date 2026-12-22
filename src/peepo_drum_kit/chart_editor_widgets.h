@@ -71,6 +71,8 @@ namespace PeepoDrumKit
 		void DrawGui(ChartContext& context);
 	};
 
+	void DrawInterpolationLibrary(bool open);
+
 	struct ChartInspectorWindow
 	{
 		// NOTE: Temp buffer only valid within the scope of the function

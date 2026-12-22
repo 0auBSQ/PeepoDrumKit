@@ -94,6 +94,7 @@ namespace PeepoDrumKit
 
 	void ChartEditor::DrawFullscreenMenuBar()
 	{
+		bool openInterpolationLibrary = false;
 		if (Gui::BeginMenuBar())
 		{
 			std::string nextLanguageToSelect = SelectedGuiLanguage;
@@ -162,6 +163,7 @@ namespace PeepoDrumKit
 				if (Gui::MenuItem(UI_Str("ACT_EDIT_PASTE"), ToShortcutString(*Settings.Input.Timeline_Paste).Data, nullptr, true)) { timeline.ExecuteClipboardAction(context, ClipboardAction::Paste); }
 				if (Gui::MenuItem(UI_Str("ACT_EDIT_DELETE"), ToShortcutString(*Settings.Input.Timeline_DeleteSelection).Data, nullptr, hasSelection)) { timeline.ExecuteClipboardAction(context, ClipboardAction::Delete); }
 				Gui::Separator();
+				openInterpolationLibrary = Gui::MenuItem(UI_Str("ACT_EDIT_INTERPOLATION_FUNCTIONS"));
 				if (Gui::MenuItem(UI_Str("TAB_SETTINGS"), ToShortcutString(*Settings.Input.Editor_OpenSettings).Data)) { PersistentApp.LastSession.ShowWindow_Settings = focusSettingsWindowNextFrame = true; }
 				Gui::EndMenu();
 			}
@@ -892,6 +894,7 @@ namespace PeepoDrumKit
 
 			Gui::EndMenuBar();
 		}
+		DrawInterpolationLibrary(openInterpolationLibrary);
 	}
 
 	void ChartEditor::DrawGui()

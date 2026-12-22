@@ -218,6 +218,12 @@
     <ClInclude Include="src\core_build_info.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\peepo_drum_kit\chart_editor_interpolation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\peepo_drum_kit\chart_editor_interpolation.inl">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\peepo_drum_kit\chart_editor_widgets.h">
       <Filter>Header Files</Filter>
     </ClInclude>

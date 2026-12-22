@@ -1,5 +1,6 @@
 ﻿#include "chart_editor_widgets.h"
 #include "chart_editor_settings.h"
+#include "chart_editor_interpolation.h"
 #include "chart_editor_undo.h"
 #include "chart_editor_i18n.h"
 #include "core_build_info.h"
@@ -388,55 +389,6 @@ namespace PeepoDrumKit
 		return out;
 	}
 
-	template <typename T>
-	static b8 GuiPropertyRangeInterpolationEditWidget(std::string_view label, T inOutStartEnd[2], T step, T stepFast, b8 enableClamp, T minValue, T maxValue, cstr format, const cstr previewStrings[2])
-	{
-		b8 wasValueChanged = false;
-		Gui::PushID(Gui::StringViewStart(label), Gui::StringViewEnd(label));
-		Gui::Property::PropertyTextValueFunc(label, [&]
-		{
-			static constexpr i32 components = 2; // NOTE: Unicode "Rightwards Arrow" U+2192
-			static constexpr std::string_view divisionText = u8"  →  "; // "  ->  "; // " < > ";
-			const f32 divisionLabelWidth = Gui::CalcTextSize(Gui::StringViewStart(divisionText), Gui::StringViewEnd(divisionText)).x;
-			const f32 perComponentInputFloatWidth = Floor(((Gui::GetContentRegionAvail().x - divisionLabelWidth) / static_cast<f32>(components)));
-
-			for (i32 component = 0; component < components; component++)
-			{
-				Gui::PushID(&inOutStartEnd[component]);
-				b8& textInputActiveLastFrame = *Gui::GetStateStorage()->GetBoolRef(Gui::GetID("TextInputActiveLastFrame"), false);
-				const b8 showPreviewStrings = ((previewStrings[component] != nullptr) && !textInputActiveLastFrame);
-				const b8 isLastComponent = ((component + 1) == components);
-
-				Gui::SetNextItemWidth(isLastComponent ? (Gui::GetContentRegionAvail().x - 1.0f) : perComponentInputFloatWidth);
-				Gui::InputScalarWithButtonsExData exData {}; exData.TextColor = Gui::GetColorU32(ImGuiCol_Text, showPreviewStrings ? 0.0f : 1.0f); exData.SpinButtons = true;
-				Gui::InputScalarWithButtonsResult result = Gui::InputScalar_WithExtraStuff("##Component", TypeToImGuiDataType<T>, &inOutStartEnd[component], &step, &stepFast, format, ImGuiInputTextFlags_None, &exData);
-				if (result.ValueChanged)
-				{
-					if (enableClamp)
-						inOutStartEnd[component] = Clamp(inOutStartEnd[component], minValue, maxValue);
-					wasValueChanged = true;
-				}
-				textInputActiveLastFrame = result.IsTextItemActive;
-
-				if (showPreviewStrings)
-				{
-					Gui::PushStyleColor(ImGuiCol_Text, Gui::GetColorU32(ImGuiCol_Text, 0.6f));
-					Gui::RenderTextClipped(result.TextItemRect[0].TL + vec2(Gui::GetStyle().FramePadding.x, 0.0f), result.TextItemRect[0].BR, previewStrings[component], nullptr, nullptr, { 0.0f, 0.5f });
-					Gui::PopStyleColor();
-				}
-
-				if (!isLastComponent)
-				{
-					Gui::SameLine(0.0f, 0.0f);
-					Gui::TextUnformatted(divisionText);
-					Gui::SameLine(0.0f, 0.0f);
-				}
-				Gui::PopID();
-			}
-		});
-		Gui::PopID();
-		return wasValueChanged;
-	}
 }
 
 namespace PeepoDrumKit
@@ -1324,92 +1276,9 @@ namespace PeepoDrumKit
 		}
 	}
 
-	template <typename GetF>
-	constexpr auto getDefaultIsEqualValues(GetF&& getValue)
-	{
-		return [&](const TempChartItem& item, auto v, i32 c) { return ApproxmiatelySame(getValue(item, c), v); };
-	}
-
-	template <typename HintT = keep_deduced_t, typename GetF, typename SetF, typename EqualF,
-		typename DeducedT = std::invoke_result_t<GetF, const TempChartItem&, i32>,
-		typename T = decltype(keep_or_static_cast<HintT>(std::declval<DeducedT>())),
-		expect_type_t<std::invoke_result_t<SetF, TempChartItem&, T, i32>, void> = true,
-		expect_type_t<std::invoke_result_t<EqualF, const TempChartItem&, T, i32>, b8> = true>
-	static b8 DrawInterpolationProperty(std::string_view label, T step, T stepFast, b8 enableClamp, T minValue, T maxValue, cstr format,
-		std::vector<TempChartItem>& SelectedItems, b8 areAllValueTheSame,
-		GetF&& getValue, SetF&& setValue, EqualF&& isEqualValues, i32 component = 0)
-	{
-		// TODO: Maybe option to switch between Beat/Time interpolation modes (?)
-		static constexpr auto getT = [](const TempChartItem& item) -> f64 { return item.MemberValues.BeatStart().BeatsFraction(); };
-		static constexpr auto getInterpolatedValue = [](const TempChartItem& startItem, const TempChartItem& endItem, const TempChartItem& thisItem, const T& startValue, const T& endValue) -> T
-		{
-			return ConvertRange(getT(startItem), getT(endItem), startValue, endValue, getT(thisItem));
-		};
-
-		TempChartItem* startItem = !SelectedItems.empty() ? &SelectedItems.front() : nullptr;
-		TempChartItem* endItem = !SelectedItems.empty() ? &SelectedItems.back() : nullptr;
-		T inOutStartEnd[2] = {
-			static_cast<T>(startItem ? getValue(*startItem, component) : std::nan("")),
-			static_cast<T>(endItem ? getValue(*endItem, component) : std::nan("")),
-		};
-
-		const b8 isSelectionTooSmall = (SelectedItems.size() < 2);
-		b8 isSelectionAlreadyInterpolated = true;
-		if (!isSelectionTooSmall) {
-			for (const auto& thisItem : SelectedItems) {
-				if (!isEqualValues(thisItem, getInterpolatedValue(*startItem, *endItem, thisItem, inOutStartEnd[0], inOutStartEnd[1]), component))
-					isSelectionAlreadyInterpolated = false;
-			}
-		}
-
-		// NOTE: Invalid selection		-> "..." dummied out
-		//		 All the same			-> "=" marker
-		//		 Mixed values			-> "()" values
-		//		 Already interpolated	-> regular values
-		char previewBuffersStartEnd[2][64];
-		cstr previewStrings[2] = { nullptr, nullptr };
-		if (isSelectionTooSmall) {
-			previewStrings[0] = "...";
-			previewStrings[1] = "...";
-		} else if (areAllValueTheSame) {
-			previewStrings[1] = "=";
-		} else if (!isSelectionAlreadyInterpolated) {
-			for (int i = 0; i < ArrayCountI32(previewStrings); ++i) {
-				previewStrings[i] = previewBuffersStartEnd[i];
-				strcpy_s(previewBuffersStartEnd[i], "(");
-				sprintf_s(previewBuffersStartEnd[i] + 1, sizeof(previewBuffersStartEnd[i]) - 1, format, inOutStartEnd[i]);
-				strcat_s(previewBuffersStartEnd[i], ")");
-			}
-		}
-
-		Gui::BeginDisabled(isSelectionTooSmall);
-		b8 valueWasChanged = false;
-		if (GuiPropertyRangeInterpolationEditWidget(label, inOutStartEnd, step, stepFast, enableClamp, minValue, maxValue, format, previewStrings)) {
-			for (auto& thisItem : SelectedItems)
-				setValue(thisItem, getInterpolatedValue(*startItem, *endItem, thisItem, inOutStartEnd[0], inOutStartEnd[1]), component);
-			valueWasChanged = true;
-		}
-		Gui::EndDisabled();
-		return valueWasChanged;
-	}
-
-	template <typename HintT = keep_deduced_t, typename GetF, typename SetF, typename EqualF,
-		typename DeducedT = std::invoke_result_t<GetF, const TempChartItem&, i32>,
-		typename T = decltype(keep_or_static_cast<HintT>(std::declval<DeducedT>()))>
-	static b8 DrawInterpolationProperty(std::string_view label, const MultiEditWidgetParam& widgetIn, std::vector<TempChartItem>& SelectedItems,
-		GetF&& getValue, SetF&& setValue, EqualF&& equalValues, i32 component = 0)
-	{
-		return DrawInterpolationProperty<HintT>(label, get<T[]>(widgetIn.ButtonStep)[component], get<T[]>(widgetIn.ButtonStepFast)[component],
-			widgetIn.EnableClamp, get<T[]>(widgetIn.ValueClampMin)[component], get<T[]>(widgetIn.ValueClampMax)[component], widgetIn.FormatString,
-			SelectedItems, !(widgetIn.HasMixedValues & (1 << component)), getValue, setValue, equalValues, component);
-	}
-
-	template <typename HintT = keep_deduced_t, typename GetF, typename SetF>
-	static b8 DrawInterpolationProperty(std::string_view label, const MultiEditWidgetParam& widgetIn, std::vector<TempChartItem>& SelectedItems,
-		GetF&& getValue, SetF&& setValue, i32 component = 0)
-	{
-		return DrawInterpolationProperty<HintT>(label, widgetIn, SelectedItems, getValue, setValue, getDefaultIsEqualValues(getValue), component);
-	}
+	static f32 TableFullRowBegin();
+	static void TableFullRowEnd(f32 restore_x);
+#include "chart_editor_interpolation.inl"
 
 	static std::map<std::tuple<SprID, u32, float, float, float, float>, ImImageQuad> sprImageQuadCache = {};
 	// [{sprite_id, tint_col, uv0.x, uv0.y, uv1.x, uv1.y}] = quad;
@@ -1547,9 +1416,13 @@ namespace PeepoDrumKit
 				for (GenericMember member = {}; member < GenericMember::Count; IncrementEnum(member))
 				{
 					mixedValuesMin[member] = mixedValuesMax[member] = sharedValues[member] = SelectedItems[0].MemberValues[member];
-					if (member == GenericMember::F32_ScrollSpeed) {
+					if (member == GenericMember::F32_ScrollSpeed && (commonAvailableMemberFlags & EnumToFlag(member))) {
 						mixedScrollTempoMin = mixedScrollTempoMax = sharedScrollTempo = ScrollSpeedToTempo(sharedValues[member].CPX.GetRealPart(), SelectedItems[0].BaseScrollTempo);
 						mixedScrollTempoImagMin = mixedScrollTempoImagMax = sharedScrollTempoImag = ScrollSpeedToTempo(sharedValues[member].CPX.GetImaginaryPart(), SelectedItems[0].BaseScrollTempo);
+					}
+					if (member == GenericMember::CPX_HiSpeed && (commonAvailableMemberFlags & EnumToFlag(member))) {
+						mixedHiSpeedTempoMin = mixedHiSpeedTempoMax = sharedHiSpeedTempo = ScrollSpeedToTempo(sharedValues[member].CPX.GetRealPart(), SelectedItems[0].BaseScrollTempo);
+						mixedHiSpeedTempoImagMin = mixedHiSpeedTempoImagMax = sharedHiSpeedTempoImag = ScrollSpeedToTempo(sharedValues[member].CPX.GetImaginaryPart(), SelectedItems[0].BaseScrollTempo);
 					}
 				}
 
@@ -1597,10 +1470,10 @@ namespace PeepoDrumKit
 							min.CPX.SetImaginaryPart(Min(min.CPX.GetImaginaryPart(), v.CPX.GetImaginaryPart()));
 							max.CPX.SetRealPart(Max(max.CPX.GetRealPart(), v.CPX.GetRealPart()));
 							max.CPX.SetImaginaryPart(Max(max.CPX.GetImaginaryPart(), v.CPX.GetImaginaryPart()));
-							if (member == GenericMember::F32_ScrollSpeed || member == GenericMember::CPX_HiSpeed) {
+							if ((commonAvailableMemberFlags & EnumToFlag(member)) && (member == GenericMember::F32_ScrollSpeed || member == GenericMember::CPX_HiSpeed)) {
 								auto [mixedTempoMin, mixedTempoMax, mixedTempoImagMin, mixedTempoImagMax] = (member == GenericMember::F32_ScrollSpeed) ?
-									std::tie(mixedScrollTempoMax, mixedScrollTempoMax, mixedScrollTempoImagMax, mixedScrollTempoImagMax)
-									: std::tie(mixedHiSpeedTempoMax, mixedHiSpeedTempoMax, mixedHiSpeedTempoImagMax, mixedHiSpeedTempoImagMax);
+									std::tie(mixedScrollTempoMin, mixedScrollTempoMax, mixedScrollTempoImagMin, mixedScrollTempoImagMax)
+									: std::tie(mixedHiSpeedTempoMin, mixedHiSpeedTempoMax, mixedHiSpeedTempoImagMin, mixedHiSpeedTempoImagMax);
 								Tempo vTempo = ScrollSpeedToTempo(v.CPX.GetRealPart(), item.BaseScrollTempo);
 								mixedTempoMin.BPM = Min(mixedTempoMin.BPM, vTempo.BPM);
 								mixedTempoMax.BPM = Max(mixedTempoMax.BPM, vTempo.BPM);
@@ -1782,24 +1655,22 @@ namespace PeepoDrumKit
 							if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 								valueWasChanged = true;
 							sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), label);
-							if (DrawInterpolationProperty(labelBuffer, widgetIn, SelectedItems, getV, setV))
-								valueWasChanged = true;
+							DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV);
 						} break;
 						case GenericMember::F32_JPOSScroll:
 						{
 							cstr labels[2] = { UI_Str("EVENT_PROP_JPOS_SCROLL_MOVE"), UI_Str("EVENT_PROP_VERTICAL_JPOS_SCROLL_MOVE") };
-							MultiEditWidgetParam widgetIns[2] = {};
-							std::function<f32(const TempChartItem&, i32)> getVs[2] = {};
-							std::function<void(TempChartItem&, f32, i32)> setVs[2] = {};
 
 							for (size_t i = 0; i < 2; i++)
 							{
-								auto& widgetIn = widgetIns[i];
+								MultiEditWidgetParam widgetIn = {};
+								std::function<f32(const TempChartItem&, i32)> getV;
+								std::function<void(TempChartItem&, f32, i32)> setV;
 								widgetIn.EnableStepButtons = true;
 								if (i == 0)
 								{
-									getVs[i] = [](const TempChartItem& item, ...) { return item.MemberValues.JPOSScrollMove().GetRealPart(); };
-									setVs[i] = [](TempChartItem& item, auto v, ...) { item.MemberValues.JPOSScrollMove().SetRealPart(v); };
+									getV = [](const TempChartItem& item, ...) { return item.MemberValues.JPOSScrollMove().GetRealPart(); };
+									setV = [](TempChartItem& item, auto v, ...) { item.MemberValues.JPOSScrollMove().SetRealPart(v); };
 									widgetIn.Value.F32 = sharedValues.JPOSScrollMove().GetRealPart();
 									widgetIn.HasMixedValues = !(commonEqualMemberFlags & EnumToFlag(member));
 									widgetIn.MixedValuesMin.F32 = mixedValuesMin.JPOSScrollMove().GetRealPart();
@@ -1813,8 +1684,8 @@ namespace PeepoDrumKit
 									widgetIn.ValueClampMax.F32 = MaxJPOSScrollMove;
 								}
 								else {
-									getVs[i] = [](const TempChartItem& item, ...) { return item.MemberValues.JPOSScrollMove().GetImaginaryPart(); };
-									setVs[i] = [](TempChartItem& item, f32 v, ...) { item.MemberValues.JPOSScrollMove().SetImaginaryPart(v); };
+									getV = [](const TempChartItem& item, ...) { return item.MemberValues.JPOSScrollMove().GetImaginaryPart(); };
+									setV = [](TempChartItem& item, f32 v, ...) { item.MemberValues.JPOSScrollMove().SetImaginaryPart(v); };
 									widgetIn.Value.F32 = sharedValues.JPOSScrollMove().GetImaginaryPart();
 									widgetIn.HasMixedValues = !(commonEqualMemberFlags & EnumToFlag(member));
 									widgetIn.MixedValuesMin.F32 = mixedValuesMin.JPOSScrollMove().GetImaginaryPart();
@@ -1829,13 +1700,10 @@ namespace PeepoDrumKit
 								}
 
 								const MultiEditWidgetResult widgetOut = GuiPropertyMultiSelectionEditWidget(labels[i], widgetIn);
-								if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getVs[i], setVs[i]))
+								if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 									valueWasChanged = true;
-							}
-							for (size_t i = 0; i < 2; i++) {
 								sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), labels[i]);
-								if (DrawInterpolationProperty(labelBuffer, widgetIns[i], SelectedItems, getVs[i], setVs[i]))
-									valueWasChanged = true;
+								DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV, int(i));
 							}
 						} break;
 						case GenericMember::F32_JPOSScrollDuration:
@@ -1861,8 +1729,7 @@ namespace PeepoDrumKit
 							if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 								valueWasChanged = true;
 							sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), label);
-							if (DrawInterpolationProperty(labelBuffer, widgetIn, SelectedItems, getV, setV))
-								valueWasChanged = true;
+							DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV);
 						} break;
 						case GenericMember::Time_AppearanceOffset:
 						case GenericMember::Time_MovementOffset:
@@ -1887,8 +1754,7 @@ namespace PeepoDrumKit
 							if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 								valueWasChanged = true;
 							sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), label);
-							if (DrawInterpolationProperty(labelBuffer, widgetIn, SelectedItems, getV, setV))
-								valueWasChanged = true;
+							DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV);
 						} break;
 						case GenericMember::B8_SuddenHideRoll:
 						{
@@ -1915,8 +1781,8 @@ namespace PeepoDrumKit
 							size_t i_unit = EnumToIndex(unit);
 
 							const auto [sharedTempo, mixedTempoMin, mixedTempoMax, sharedTempoImag, mixedTempoImagMin, mixedTempoImagMax] = (member == GenericMember::F32_ScrollSpeed) ?
-								std::tie(sharedScrollTempo, mixedScrollTempoMax, mixedScrollTempoMax, sharedScrollTempoImag, mixedScrollTempoImagMax, mixedScrollTempoImagMax)
-								: std::tie(sharedHiSpeedTempo, mixedHiSpeedTempoMax, mixedHiSpeedTempoMax, sharedHiSpeedTempoImag, mixedHiSpeedTempoImagMax, mixedHiSpeedTempoImagMax);
+								std::tie(sharedScrollTempo, mixedScrollTempoMin, mixedScrollTempoMax, sharedScrollTempoImag, mixedScrollTempoImagMin, mixedScrollTempoImagMax)
+								: std::tie(sharedHiSpeedTempo, mixedHiSpeedTempoMin, mixedHiSpeedTempoMax, sharedHiSpeedTempoImag, mixedHiSpeedTempoImagMin, mixedHiSpeedTempoImagMax);
 
 							b8 areAllSpeedsTheSame = (commonEqualMemberFlags & EnumToFlag(member));
 							b8 areAllTemposTheSame = (mixedTempoMin.BPM == mixedTempoMax.BPM);
@@ -1925,10 +1791,6 @@ namespace PeepoDrumKit
 								(member == GenericMember::F32_ScrollSpeed) ? UI_Str("EVENT_SCROLL_SPEED") : UI_Str("EVENT_HISPEED"),
 								(member == GenericMember::F32_ScrollSpeed) ? UI_Str("EVENT_PROP_VERTICAL_SCROLL_SPEED") : UI_Str("EVENT_PROP_VERTICAL_HISPEED"),
 							};
-							MultiEditWidgetParam widgetIns[2]  = {};
-							std::function<f32(const TempChartItem&, i32)> getVs[2] = {};
-							std::function<void(TempChartItem&, f32, i32)> setVs[2] = {};
-							std::function<b8(const TempChartItem& item, f32 v, i32)> equalVss[2] = {};
 
 							auto GetSpeed = (member == GenericMember::F32_ScrollSpeed) ?
 								std::function{ [](const AllGenericMembersUnionArray& values) -> auto& { return values.ScrollSpeed(); } }
@@ -1939,13 +1801,14 @@ namespace PeepoDrumKit
 
 							for (size_t i = 0; i < 2; i++)
 							{
-								auto& widgetIn = widgetIns[i];
+								MultiEditWidgetParam widgetIn = {};
+								std::function<f32(const TempChartItem&, i32)> getV;
+								std::function<void(TempChartItem&, f32, i32)> setV;
 								widgetIn.EnableStepButtons = true;
 								if (i == 0)
 								{
-									getVs[i] = [&](const TempChartItem& item, ...) { return scrollUnitConvertTo[i_unit](GetSpeed(item.MemberValues).GetRealPart(), item.BaseScrollTempo); };
-									setVs[i] = [&](TempChartItem& item, f32 v, ...) { GetSpeedMut(item.MemberValues).SetRealPart(scrollUnitConvertFrom[i_unit](v, item.BaseScrollTempo)); };
-									equalVss[i] = [&](const TempChartItem& item, f32 v, i32) { return ApproxmiatelySame(GetSpeed(item.MemberValues).GetRealPart(), scrollUnitConvertFrom[i_unit](v, item.BaseScrollTempo)); };
+									getV = [&](const TempChartItem& item, ...) { return scrollUnitConvertTo[i_unit](GetSpeed(item.MemberValues).GetRealPart(), item.BaseScrollTempo); };
+									setV = [&](TempChartItem& item, f32 v, ...) { GetSpeedMut(item.MemberValues).SetRealPart(scrollUnitConvertFrom[i_unit](v, item.BaseScrollTempo)); };
 									switch (unit) {
 									default:
 									case EScrollUnit::Scroll:
@@ -1965,9 +1828,8 @@ namespace PeepoDrumKit
 								}
 								else if (i == 1)
 								{
-									getVs[i] = [&](const TempChartItem& item, ...) { return scrollUnitConvertTo[i_unit](GetSpeed(item.MemberValues).GetImaginaryPart(), item.BaseScrollTempo); };
-									setVs[i] = [&](TempChartItem& item, f32 v, ...) { GetSpeedMut(item.MemberValues).SetImaginaryPart(scrollUnitConvertFrom[i_unit](v, item.BaseScrollTempo)); };
-									equalVss[i] = [&](const TempChartItem& item, f32 v, i32) { return ApproxmiatelySame(GetSpeed(item.MemberValues).GetImaginaryPart(), scrollUnitConvertFrom[i_unit](v, item.BaseScrollTempo)); };
+									getV = [&](const TempChartItem& item, ...) { return scrollUnitConvertTo[i_unit](GetSpeed(item.MemberValues).GetImaginaryPart(), item.BaseScrollTempo); };
+									setV = [&](TempChartItem& item, f32 v, ...) { GetSpeedMut(item.MemberValues).SetImaginaryPart(scrollUnitConvertFrom[i_unit](v, item.BaseScrollTempo)); };
 									switch (unit) {
 									default:
 									case EScrollUnit::Scroll:
@@ -1993,14 +1855,10 @@ namespace PeepoDrumKit
 								widgetIn.ValueClampMax.F32 = scrollUnitMax[i_unit];
 
 								const MultiEditWidgetResult widgetOut = GuiPropertyMultiSelectionEditWidget(labels[i], widgetIn);
-								if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getVs[i], setVs[i]))
+								if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 									valueWasChanged = true;
-							}
-
-							for (size_t i = 0; i < 2; i++) {
 								sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), labels[i]);
-								if (DrawInterpolationProperty(labelBuffer, widgetIns[i], SelectedItems, getVs[i], setVs[i], equalVss[i]))
-									valueWasChanged = true;
+								DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV, int(i), unit == EScrollUnit::BPM);
 							}
 
 							cstr labelUnit = (member == GenericMember::F32_ScrollSpeed) ? UI_Str("EVENT_SCROLL_SPEED_UNIT") : UI_Str("EVENT_HISPEED_UNIT");
@@ -2049,8 +1907,7 @@ namespace PeepoDrumKit
 							if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 								valueWasChanged = true;
 							sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), label);
-							if (DrawInterpolationProperty(labelBuffer, widgetIn, SelectedItems, getV, setV))
-								valueWasChanged = true;
+							DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV);
 						} break;
 						case GenericMember::NoteType_V:
 						{
@@ -2162,8 +2019,7 @@ namespace PeepoDrumKit
 							if (SetPropertyMultiSelection(SelectedItems, widgetIn, widgetOut, getV, setV))
 								valueWasChanged = true;
 							sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), label);
-							if (DrawInterpolationProperty(labelBuffer, widgetIn, SelectedItems, getV, setV))
-								valueWasChanged = true;
+							DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV);
 						} break;
 						case GenericMember::TimeSignature_V:
 						{
@@ -2208,8 +2064,7 @@ namespace PeepoDrumKit
 								valueWasChanged = true;
 							for (i32 c = 0; c < components; c++) {
 								sprintf_s(labelBuffer, UI_Str("EVENT_PROP_INTERPOLATE_%s"), label_components[c]);
-								if (DrawInterpolationProperty(labelBuffer, widgetIn, SelectedItems, getV, setV, c))
-									valueWasChanged = true;
+								DrawInterpolationProperty(context, member, labelBuffer, widgetIn, SelectedItems, getV, setV, c);
 							}
 						} break;
 						case GenericMember::GameType_V:

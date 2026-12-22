@@ -344,3 +344,4 @@ ASALocalRun/
 *.lnk
 settings_imgui.ini
 settings_app.ini
+interpolation_functions.ini
