@@ -517,29 +517,32 @@ void TempoMapAccessor::Rebuild(const TempoChange* tempos, size_t tempoCount, con
 		while (h < speedCount && speeds[h].Beat <= start) hiSpeed = speeds[h++].HiSpeed;
 		while (m < meterCount && meters[m].Beat <= start) meter = meters[m++].Signature;
 
-		const i32 timeDirection = Sign(meter) < 0 ? -1 : 1;
-		const Time secPerBeat = Time::FromSec(timeDirection * 60.0 / SafetyCheckTempo(tempo).BPM);
-		const Complex hbscrollBeatPerBeat = hiSpeed * static_cast<f32>(timeDirection);
-		if (Segments.empty() || (Segments.back().TimePerBeat < Time::Zero()) != (secPerBeat < Time::Zero()))
+		const i32 meterDirection = Sign(meter) < 0 ? -1 : 1;
+		const Time timePerBeat = Time::FromSec(meterDirection * 60.0 / SafetyCheckTempo(tempo).BPM);
+		const Complex hbscrollBeatPerBeat = hiSpeed * static_cast<f32>(meterDirection);
+		if (Segments.empty() || (Segments.back().TimePerBeat < Time::Zero()) != (timePerBeat < Time::Zero()))
 			TimeDirectionStarts.push_back(Segments.size());
-		Segments.push_back({ start, time, hbscrollBeat, secPerBeat, hbscrollBeatPerBeat });
+		Segments.push_back({ start, time, hbscrollBeat, timePerBeat, hbscrollBeatPerBeat });
 
 		Beat next = Beat::OpenEnd();
 		if (t < tempoCount) next = Min(next, tempos[t].Beat);
 		if (h < speedCount) next = Min(next, speeds[h].Beat);
-		// A same-direction meter change needs no timing segment unless its exact
+		// A same-direction meter change before differ-direction events needs no timing segment unless its exact
 		// beat would be lost when converting its time back to a cursor position.
 		while (m < meterCount && meters[m].Beat < next && Sign(meters[m].Signature) == Sign(meter))
 		{
 			const Beat delta = meters[m].Beat - start;
-			const Time atMeter = time + (delta.BeatsFraction() * secPerBeat);
-			if (Beat::FromBeatsFraction((atMeter - time) / secPerBeat) != delta) break;
+			const Time atMeter = time + (delta.BeatsFraction() * timePerBeat);
+			if (Beat::FromBeatsFraction((atMeter - time) / timePerBeat) != delta)
+				break;
 			++m;
 		}
 		if (m < meterCount) next = Min(next, meters[m].Beat);
-		if (next.IsOpenEnd()) break;
+		if (next.IsOpenEnd())
+			break;
+
 		const f64 beats = (next - start).BeatsFraction();
-		time += (beats * secPerBeat);
+		time += (beats * timePerBeat);
 		hbscrollBeat = hbscrollBeat + hbscrollBeatPerBeat * static_cast<f32>(beats);
 		start = next;
 	}
