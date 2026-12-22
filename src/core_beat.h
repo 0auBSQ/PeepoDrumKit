@@ -35,8 +35,18 @@ struct Beat
 	bool operator>=(Beat other) const { return !(*this < other); }
 	Beat operator+(Beat other) const;
 	Beat operator-(Beat other) const;
+
 	Beat operator*(i64 factor) const;
 	Beat operator/(i64 divisor) const;
+	// ensure the integer version is called
+	template <typename I, typename = std::enable_if_t<std::is_integral_v<I> && !expect_type_v<I, i64>>>
+	Beat operator*(I factor) const { return *this * i64{ factor }; }
+	template <typename I, typename = std::enable_if_t<std::is_integral_v<I> && !expect_type_v<I, i64>>>
+	Beat operator/(I divisor) const { return *this / i64{ divisor }; }
+	// can lost precision; prevent being implicitly called
+	Beat operator*(f64 factor) const = delete;
+	Beat operator/(f64 divisor) const = delete;
+
 	Beat RatioTo(Beat other) const;
 	i32 operator/(Beat other) const;
 	Beat operator%(Beat other) const;
@@ -336,16 +346,21 @@ struct TempoMapAccessor
 	{
 		Beat Start;
 		Time StartTime;
-		Complex StartHBScrollBeat;
+		ComplexF64 StartHBScrollBeat;
 		Time TimePerBeat;
-		Complex HBScrollBeatPerBeat;
+		ComplexF64 HBScrollBeatPerSec;
+
+		Time BeatToTime(Beat beat) const;
+		Beat TimeToBeat(Time time) const;
+		ComplexF64 ToHBScrollBeat(Beat beat, Time time) const;
 	};
 	std::vector<Segment> Segments;
 	std::vector<size_t> TimeDirectionStarts;
-	const Segment& SegmentAt(Beat beat) const;
+	std::tuple<const Segment&, const Segment*> SegmentAtAndAfter(Beat beat) const; // returns { first, nullptr } before first
+	const Segment& SegmentAt(Beat beat) const { return std::get<0>(SegmentAtAndAfter(beat)); }
 	Time BeatToTime(Beat beat) const;
 	Beat TimeToBeat(Time time, bool truncTo0 = false) const;
-	Complex ToHBScrollBeat(Beat beat, Time time) const;
+	ComplexF64 ToHBScrollBeat(Beat beat, Time time) const;
 
 	void Rebuild(const TempoChange* tempoChanges, size_t tempoCount, const HiSpeedChange* hiSpeedChanges, size_t hiSpeedCount, const TimeSignatureChange* signatureChanges, size_t signatureCount);
 };
@@ -375,7 +390,7 @@ public:
 	inline Time BeatToTime(Beat beat) const { return Accessor.BeatToTime(beat); }
 	inline Beat TimeToBeat(Time time) const { return TimeToBeat(time, false); }
 	inline Beat TimeToBeat(Time time, bool truncTo0) const { return Accessor.TimeToBeat(time, truncTo0); }
-	inline Complex ToHBScrollBeat(Beat beat, Time time) const { return Accessor.ToHBScrollBeat(beat, time); }
+	inline ComplexF64 ToHBScrollBeat(Beat beat, Time time) const { return Accessor.ToHBScrollBeat(beat, time); }
 
 	struct ForEachBeatBarData { TimeSignature Signature; Beat Beat; i32 BarIndex; b8 IsBar; };
 	template <typename Func>

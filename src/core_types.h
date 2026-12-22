@@ -468,15 +468,31 @@ struct Angle
 	constexpr Angle operator-() const { return { -Radians }; }
 };
 
-struct Complex {
-	std::complex<f32> cpx;
+template <typename TScalar>
+struct ComplexF {
+	using Scalar = TScalar;
+	std::complex<Scalar> cpx;
 
-	Complex() = default;
-	explicit constexpr Complex(f32 scalar) : cpx(scalar) {}
-	constexpr Complex(f32 x, f32 y) : cpx(x, y) {}
-	constexpr Complex(std::complex<f32> cpx) : cpx(cpx) {}
-	constexpr Complex(const Complex& other) : cpx(other.cpx) {}
-	Complex(const std::string& s) { std::istringstream iss(s); iss >> *this; }
+	ComplexF() = default;
+	template <typename F>
+	explicit constexpr ComplexF(F scalar) : cpx(static_cast<Scalar>(scalar)) {}
+
+	// allow implicit conversion if Scalar can contains the values
+	template <typename F, i8 = std::enable_if_t<!std::is_same_v<F, Scalar> && std::is_same_v<Scalar, std::common_type_t<F, Scalar>>, i8>{}>
+	constexpr ComplexF(const ComplexF<F>& other)
+		: cpx{ other.cpx.real(), other.cpx.imag() }
+	{ }
+	// otherwise only allow explicit conversion
+	template <typename F, i64 = std::enable_if_t<!std::is_same_v<F, Scalar> && !std::is_same_v<Scalar, std::common_type_t<F, Scalar>>, i64>{}>
+	explicit constexpr ComplexF(const ComplexF<F>&other)
+		: cpx{ static_cast<Scalar>(other.cpx.real()), static_cast<Scalar>(other.cpx.imag()) }
+	{ }
+
+	constexpr ComplexF(Scalar x, Scalar y) : cpx(x, y) {}
+	constexpr ComplexF(std::complex<Scalar> cpx) : cpx(cpx) {}
+	constexpr ComplexF(const ComplexF& other) : cpx(other.cpx) {}
+	ComplexF(const std::string& s) { std::istringstream iss(s); iss >> *this; }
+
 	std::string toString() const {
 		std::ostringstream oss;
 		oss << *this;
@@ -492,31 +508,40 @@ struct Complex {
 	}
 
 
-	constexpr f32 GetRealPart() const { return cpx.real(); }
-	constexpr f32 GetImaginaryPart() const { return cpx.imag(); }
+	constexpr Scalar GetRealPart() const { return cpx.real(); }
+	constexpr Scalar GetImaginaryPart() const { return cpx.imag(); }
 	constexpr b8 IsReal() const { return cpx.imag() == .0f; }
-	void SetRealPart(f32 real) { cpx.real(real); }
-	void SetImaginaryPart(f32 imag) { cpx.imag(imag); }
+	void SetRealPart(Scalar real) { cpx.real(real); }
+	void SetImaginaryPart(Scalar imag) { cpx.imag(imag); }
 	
-	constexpr b8 operator==(const Complex& other) const { return cpx == other.cpx; }
-	constexpr b8 operator!=(const Complex& other) const { return !(*this == other); }
+	constexpr b8 operator==(const ComplexF& other) const { return cpx == other.cpx; }
+	constexpr b8 operator!=(const ComplexF& other) const { return !(*this == other); }
 
-	constexpr Complex operator+(const Complex& other) const { return { (cpx + other.cpx) }; }
-	constexpr Complex operator-(const Complex& other) const { return { (cpx - other.cpx) }; }
-	constexpr Complex operator*(const Complex& other) const { return { (cpx * other.cpx) }; }
-	constexpr Complex operator/(const Complex& other) const { return { (cpx / other.cpx) }; }
-	constexpr Complex operator*(const f32 scalar) const { return { (cpx * scalar) }; }
-	constexpr Complex operator/(const f32 scalar) const { return { (cpx / scalar) }; }
-	friend constexpr Complex operator*(const f32 scalar, const Complex& complex) { return { (complex.cpx * scalar) }; }
-	friend constexpr Complex operator/(const f32 scalar, const Complex& complex) { return { (complex.cpx / scalar) }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	constexpr ComplexF<R> operator+(const ComplexF<F>& other) const { return { (ComplexF<R>(*this).cpx + ComplexF<R>(other).cpx) }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	constexpr ComplexF<R> operator-(const ComplexF<F>& other) const { return { (ComplexF<R>(*this).cpx - ComplexF<R>(other).cpx) }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	constexpr ComplexF<R> operator*(const ComplexF<F>& other) const { return { (ComplexF<R>(*this).cpx * ComplexF<R>(other).cpx) }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	constexpr ComplexF<R> operator/(const ComplexF<F>& other) const { return { (ComplexF<R>(*this).cpx / ComplexF<R>(other).cpx) }; }
 
-	constexpr Complex& operator+=(const Complex& other) { *this = (*this + other); return *this; }
-	constexpr Complex& operator-=(const Complex& other) { *this = (*this - other); return *this; }
-	constexpr Complex& operator*=(const Complex& other) { *this = (*this * other); return *this; }
-	constexpr Complex& operator/=(const Complex& other) { *this = (*this / other); return *this; }
-	constexpr Complex& operator*=(const f32 scalar) { *this = (*this * scalar); return *this; }
-	constexpr Complex& operator/=(const f32 scalar) { *this = (*this / scalar); return *this; }
-	constexpr Complex operator-() const { return { -cpx }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	constexpr ComplexF<R> operator*(const F scalar) const { return { (ComplexF<R>(*this).cpx * scalar) }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	constexpr ComplexF<R> operator/(const F scalar) const { return { (ComplexF<R>(*this).cpx / scalar) }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	friend constexpr ComplexF<R> operator*(const F scalar, const ComplexF& complex) { return { (complex.cpx * scalar) }; }
+	template <typename F, typename R = std::common_type_t<Scalar, F>>
+	friend constexpr ComplexF<R> operator/(const F scalar, const ComplexF& complex) { return { (complex.cpx / scalar) }; }
+
+	constexpr ComplexF& operator+=(const ComplexF& other) { *this = (*this + other); return *this; }
+	constexpr ComplexF& operator-=(const ComplexF& other) { *this = (*this - other); return *this; }
+	constexpr ComplexF& operator*=(const ComplexF& other) { *this = (*this * other); return *this; }
+	constexpr ComplexF& operator/=(const ComplexF& other) { *this = (*this / other); return *this; }
+	constexpr ComplexF& operator*=(const Scalar scalar) { *this = (*this * scalar); return *this; }
+	constexpr ComplexF& operator/=(const Scalar scalar) { *this = (*this / scalar); return *this; }
+	constexpr ComplexF operator-() const { return { -cpx }; }
 
 #define PAT_APLUSB_RE "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?(?![iI.\\d])"
 #define PAT_APLUSB_IM "[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[eE][+-]?\\d+)?[iI]"
@@ -527,7 +552,7 @@ struct Complex {
 #undef PAT_APLUSB_IM
 #undef PAT_APLUSB_IM_UNIT
 
-	friend std::istream& operator>>(std::istream& in, Complex& value)
+	friend std::istream& operator>>(std::istream& in, ComplexF& value)
 	{
 		f32 real = 0.0f;
 		f32 imag = 0.0f;
@@ -556,7 +581,7 @@ struct Complex {
 		return in;
 	}
 
-	friend std::ostream& operator<< (std::ostream& out, const Complex& value)
+	friend std::ostream& operator<< (std::ostream& out, const ComplexF& value)
 	{
 		f32 real = value.GetRealPart();
 		f32 imag = value.GetImaginaryPart();
@@ -567,11 +592,14 @@ struct Complex {
 	}
 };
 
+using Complex = ComplexF<f32>;
+using ComplexF64 = ComplexF<f64>;
+
 static_assert(sizeof(ivec2) == sizeof(i32[2]));
 static_assert(sizeof(vec2) == sizeof(f32[2]));
 static_assert(sizeof(RGBA8) == sizeof(u8[4]));
 static_assert(sizeof(Angle) == sizeof(f32));
-static_assert(sizeof(Complex) == sizeof(f32[2]));
+static_assert(sizeof(Complex) == sizeof(typename Complex::Scalar[2]));
 
 struct Rect
 {
@@ -655,7 +683,8 @@ inline i64 Absolute(i64 value) { return (value >= static_cast<i64>(0)) ? value :
 inline f32 Absolute(f32 value) { return ::fabsf(value); }
 inline f64 Absolute(f64 value) { return ::fabs(value); }
 
-inline b8 ApproxmiatelySame(Complex a, Complex b, f32 threshold = 0.0001f) { return Absolute(a.GetRealPart() - b.GetRealPart()) < threshold && Absolute(a.GetImaginaryPart() - b.GetImaginaryPart()) < threshold; }
+template <typename F>
+inline b8 ApproxmiatelySame(ComplexF<F> a, ComplexF<F> b, F threshold = 0.0001f) { return Absolute(a.GetRealPart() - b.GetRealPart()) < threshold && Absolute(a.GetImaginaryPart() - b.GetImaginaryPart()) < threshold; }
 inline b8 ApproxmiatelySame(f32 a, f32 b, f32 threshold = 0.0001f) { return Absolute(a - b) < threshold; }
 inline b8 ApproxmiatelySame(f64 a, f64 b, f64 threshold = 0.0001) { return Absolute(a - b) < threshold; }
 inline b8 ApproxmiatelySame(vec2 a, vec2 b, f32 threshold = 0.0001f) { return ApproxmiatelySame(a.x, b.x, threshold) && ApproxmiatelySame(a.y, b.y, threshold); }
@@ -688,8 +717,15 @@ constexpr T Lerp(T start, T end, F t) { return start * (1.0f - t) + (end * t); }
 template <typename T, typename F> // float, target
 constexpr T LerpClamped(T start, T end, F t) { return Lerp<T>(start, end, Clamp(t, 0.0f, 1.0f)); }
 
-template <typename T, typename S> // source, target
-constexpr T ConvertRange(S oldStart, S oldEnd, T newStart, T newEnd, S value) { return (newStart + ((value - oldStart) * (newEnd - newStart) / (oldEnd - oldStart))); }
+template <typename T, typename U, typename = void>
+constexpr b8 can_multiply_then_divide = false;
+template <typename T, typename U>
+constexpr b8 can_multiply_then_divide<T, U, std::void_t<decltype(std::declval<T>() * std::declval<U>() / std::declval<U>())>> = true;
+
+template <typename T, typename S, std::enable_if_t<can_multiply_then_divide<T, S>, bool> = true> // source, target; when multiplying before dividing is possible
+constexpr T ConvertRange(S oldStart, S oldEnd, T newStart, T newEnd, S value) { return (newStart + (newEnd - newStart) * (value - oldStart) / (oldEnd - oldStart)); }
+template <typename T, typename S, std::enable_if_t<!can_multiply_then_divide<T, S>, bool> = true> // source, target
+constexpr T ConvertRange(S oldStart, S oldEnd, T newStart, T newEnd, S value) { return (newStart + (newEnd - newStart) * ((value - oldStart) / (oldEnd - oldStart))); }
 
 // NOTE: It's easy to accidentally misuse these in cases where (max < min) resulting in "incorrect" clamps
 template <typename T, typename S>
@@ -702,6 +738,8 @@ template <typename T, typename S>
 constexpr T ConvertRangeRClampInput(S oldMin, S oldMax, T newMin, T newMax, S value) { return ConvertRange<T>(oldMin, oldMax, newMin, newMax, RClamp<S>(value, oldMin, oldMax)); }
 template <typename T, typename S>
 constexpr T ConvertRangeRClampOutput(S oldMin, S oldMax, T newMin, T newMax, S value) { return RClamp<T>(ConvertRange<T>(oldMin, oldMax, newMin, newMax, value), newMin, newMax); }
+template <typename T, typename S>
+constexpr T ConvertRangeRClampInOut(S oldMin, S oldMax, T newMin, T newMax, S value) { return RClamp<T>(ConvertRange<T>(oldMin, oldMax, newMin, newMax, RClamp<S>(value, oldMin, oldMax)), newMin, newMax); }
 
 // interval operations
 template <typename T>

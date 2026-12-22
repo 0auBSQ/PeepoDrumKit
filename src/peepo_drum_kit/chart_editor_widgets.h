@@ -206,7 +206,7 @@ namespace PeepoDrumKit
 		vec2 GetNoteCoordinatesLane(
 			vec2 originLane,
 			Time cursorTime,
-			Complex cursorHBScrollBeat,
+			ComplexF64 cursorHBScrollBeat,
 			Time noteTime,
 			Beat noteBeat,
 			Tempo tempo,
@@ -229,7 +229,7 @@ namespace PeepoDrumKit
 		// NOTE: Same scale as world space but with (0,0) starting at the hit-circle center point
 		constexpr vec2 TimeToLaneSpace(
 			Time cursorTime,
-			Complex cursorHBScrollBeat,
+			ComplexF64 cursorHBScrollBeat,
 			Time noteTime,
 			Beat noteBeat,
 			Tempo tempo,
@@ -246,13 +246,13 @@ namespace PeepoDrumKit
 				case (ScrollMethod::BMSCROLL):
 				{
 					auto noteHBScrollBeat = tempoMapAccessor.ToHBScrollBeat(noteBeat, noteTime);
-					Complex posComplex = (readaptedScrollSpeed * noteHBScrollBeat - readaptedScrollSpeed * cursorHBScrollBeat) * (pxWorldPer4Beats / 4);
+					auto posComplex = static_cast<Complex>((readaptedScrollSpeed * noteHBScrollBeat - readaptedScrollSpeed * cursorHBScrollBeat) * (pxWorldPer4Beats / 4));
 					return GetScrollPosToView(scrollPosViewType)(posComplex);
 				}
 				case (ScrollMethod::NMSCROLL):
 				default:
 				{
-					Complex posComplex = ((readaptedScrollSpeed * tempo.BPM) / 60.0f) * (noteTime - cursorTime).ToSec_F32() * (pxWorldPer4Beats / 4);
+					auto posComplex = static_cast<Complex>(((readaptedScrollSpeed * tempo.BPM) / 60.0f) * (noteTime - cursorTime).ToSec_F32() * (pxWorldPer4Beats / 4));
 					return GetScrollPosToView(scrollPosViewType)(posComplex);
 				}
 			}

@@ -521,19 +521,39 @@ b8 IsTupletBarDivision(Beat beat, i64 n)
 		: GetBarDivision(beat.Numerator(), beat.Denominator()) % n == 0;
 }
 
-const TempoMapAccessor::Segment& TempoMapAccessor::SegmentAt(Beat beat) const
+Time TempoMapAccessor::Segment::BeatToTime(Beat beat) const
 {
-	if (Segments.size() == 1) return Segments.front();
-	auto it = std::upper_bound(Segments.begin(), Segments.end(), beat,
+	// TaikoJiro behavior: time direction before chart start is non-negative
+	const Time timePerBeat = beat < Beat::Zero() ? abs(TimePerBeat) : TimePerBeat;
+	return StartTime + ((beat - Start).BeatsFraction() * timePerBeat);
+}
+
+Beat TempoMapAccessor::Segment::TimeToBeat(Time time) const
+{
+	return Start + Beat::FromBeatsFraction((time - StartTime) / TimePerBeat);
+}
+
+ComplexF64 TempoMapAccessor::Segment::ToHBScrollBeat(Beat beat, Time time) const
+{
+	return StartHBScrollBeat + HBScrollBeatPerSec * (time - StartTime).Seconds;
+}
+
+// for interpolating between segments, to tolerate rounding errors when building the segments
+auto TempoMapAccessor::SegmentAtAndAfter(Beat beat) const -> std::tuple<const Segment&, const Segment*>
+{
+	if (Segments.size() == 1)
+		return { Segments.front(), nullptr };
+	auto after = std::upper_bound(Segments.begin(), Segments.end(), beat,
 		[](Beat b, const Segment& s) { return b < s.Start; });
-	return it == Segments.begin() ? *it : *std::prev(it);
+	if (after == Segments.begin())
+		return { *after, nullptr }; // no other points to interpolate
+	return { *std::prev(after), (after == Segments.end()) ? nullptr : &*after};
 }
 
 Time TempoMapAccessor::BeatToTime(Beat beat) const
 {
-	const auto& s = SegmentAt(beat);
-	const Time timePerBeat = beat < Beat::Zero() ? abs(s.TimePerBeat) : s.TimePerBeat;
-	return s.StartTime + ((beat - s.Start).BeatsFraction() * timePerBeat);
+	const auto [at, pAfter] = SegmentAtAndAfter(beat);
+	return at.BeatToTime(beat);
 }
 
 Beat TempoMapAccessor::TimeToBeat(Time time, bool truncTo0) const
@@ -545,19 +565,21 @@ Beat TempoMapAccessor::TimeToBeat(Time time, bool truncTo0) const
 		const auto first = Segments.begin() + TimeDirectionStarts[run];
 		const auto end = run + 1 == TimeDirectionStarts.size() ? Segments.end() : Segments.begin() + TimeDirectionStarts[run + 1];
 		const bool forward = first->TimePerBeat > Time::Zero();
-		auto before = [forward](Time a, Time b) { return forward ? a < b : a > b; };
-		if (before(time, first->StartTime) || (end != Segments.end() && before(end->StartTime, time))) continue;
+		auto before = forward ? +[](Time a, Time b) { return a < b; } : +[](Time a, Time b) { return a > b; };
+		// inclusive check (end taken by the last loop)
+		if (before(time, first->StartTime) || (end != Segments.end() && before(end->StartTime, time)))
+			continue;
 
 		auto next = std::upper_bound(first, end, time, [&](Time t, const Segment& s) { return before(t, s.StartTime); });
 		const auto& s = *std::prev(next);
-		if (time == s.StartTime) return s.Start;
-		Beat beat = s.Start + Beat::FromBeatsFraction((time - s.StartTime) / s.TimePerBeat);
-		if (truncTo0 && next != Segments.end() && beat >= next->Start && time != next->StartTime)
+		if (time == s.StartTime)
+			return s.Start;
+		Beat beat = s.TimeToBeat(time);
+		if (truncTo0 && next != Segments.end() && beat >= next->Start && before(time, next->StartTime))
 		{
-			// A time immediately before a change can round to the change itself.
-			// Keep the cursor on the incoming segment, close to its end.
-			const Beat left = Beat::FromBeatsFraction((next->StartTime - time) / s.TimePerBeat);
-			return Max(s.Start, next->Start - Max(left, Beat::FromFraction(1, CursorDenominatorLimit)));
+			// A time immediately before a change could be rounded to the change itself.
+			// truncTo0 prevents the cursor from reaching the incoming segment.
+			return Max(s.Start, Min(next->TimeToBeat(time), next->Start - Beat::FromFraction(1, CursorDenominatorLimit)));
 		}
 		return beat;
 	}
@@ -565,10 +587,10 @@ Beat TempoMapAccessor::TimeToBeat(Time time, bool truncTo0) const
 	return -Beat::FromBeats(1);
 }
 
-Complex TempoMapAccessor::ToHBScrollBeat(Beat beat, Time time) const
+ComplexF64 TempoMapAccessor::ToHBScrollBeat(Beat beat, Time time) const
 {
-	const auto& s = SegmentAt(beat);
-	return s.StartHBScrollBeat + s.HBScrollBeatPerBeat * static_cast<f32>((time - s.StartTime) / s.TimePerBeat);
+	const auto [at, pAfter] = SegmentAtAndAfter(beat);
+	return at.ToHBScrollBeat(beat, time);
 }
 
 void TempoMapAccessor::Rebuild(const TempoChange* tempos, size_t tempoCount, const HiSpeedChange* speeds, size_t speedCount, const TimeSignatureChange* meters, size_t meterCount)
@@ -581,7 +603,7 @@ void TempoMapAccessor::Rebuild(const TempoChange* tempos, size_t tempoCount, con
 	TimeSignature meter = FallbackTimeSignature;
 	Beat start = Beat::Zero();
 	Time time = Time::Zero();
-	Complex hbscrollBeat = { 0, 0 };
+	ComplexF64 hbscrollBeat = { 0, 0 };
 	for (;;)
 	{
 		while (t < tempoCount && tempos[t].Beat <= start) tempo = tempos[t++].Tempo;
@@ -590,10 +612,11 @@ void TempoMapAccessor::Rebuild(const TempoChange* tempos, size_t tempoCount, con
 
 		const i32 meterDirection = Sign(meter) < 0 ? -1 : 1;
 		const Time timePerBeat = Time::FromSec(meterDirection * 60.0 / SafetyCheckTempo(tempo).BPM);
-		const Complex hbscrollBeatPerBeat = hiSpeed * static_cast<f32>(meterDirection);
+		const ComplexF64 hbscrollBeatPerBeat = hiSpeed * static_cast<f32>(meterDirection);
+		const ComplexF64 hbscrollBeatPerSec = hbscrollBeatPerBeat / timePerBeat.Seconds;
 		if (Segments.empty() || (Segments.back().TimePerBeat < Time::Zero()) != (timePerBeat < Time::Zero()))
 			TimeDirectionStarts.push_back(Segments.size());
-		Segments.push_back({ start, time, hbscrollBeat, timePerBeat, hbscrollBeatPerBeat });
+		Segments.push_back({ start, time, hbscrollBeat, timePerBeat, hbscrollBeatPerSec });
 
 		Beat next = Beat::OpenEnd();
 		if (t < tempoCount) next = Min(next, tempos[t].Beat);
@@ -614,7 +637,7 @@ void TempoMapAccessor::Rebuild(const TempoChange* tempos, size_t tempoCount, con
 
 		const f64 beats = (next - start).BeatsFraction();
 		time += (beats * timePerBeat);
-		hbscrollBeat = hbscrollBeat + hbscrollBeatPerBeat * static_cast<f32>(beats);
+		hbscrollBeat = hbscrollBeat + hbscrollBeatPerSec * (beats * timePerBeat).Seconds;
 		start = next;
 	}
 }

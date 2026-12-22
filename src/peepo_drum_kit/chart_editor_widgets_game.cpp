@@ -961,9 +961,9 @@ namespace PeepoDrumKit
 
 				// sudden move
 				Time positionTime = cursorTimeOrAnimated;
-				Complex positionHBScrollBeat = cursorHBScrollBeatOrAnimated;
+				auto positionHBScrollBeat = cursorHBScrollBeatOrAnimated;
 				Time positionTimeEnd = cursorTimeOrAnimated;
-				Complex positionHBScrollBeatEnd = cursorHBScrollBeatOrAnimated;
+				auto positionHBScrollBeatEnd = cursorHBScrollBeatOrAnimated;
 				Time suddenMoveOffsetHead = Time::FromMS(std::trunc(it.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveOffsetTail = Time::FromMS(std::trunc(it.Tail.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveTimeHead = it.Time - suddenMoveOffsetHead;

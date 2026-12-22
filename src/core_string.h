@@ -188,13 +188,46 @@ namespace ASCII
 	template <typename Func>
 	void ForEachInSpaceSeparatedList(std::string_view spaceSeparatedList, Func perValueFunc) { return ForEachInCharSeparatedList(spaceSeparatedList, ' ', perValueFunc); }
 
-	b8 TryParse(std::string_view string, u32& out);
-	b8 TryParse(std::string_view string, i32& out);
-	b8 TryParse(std::string_view string, u64& out);
-	b8 TryParse(std::string_view string, i64& out);
-	b8 TryParse(std::string_view string, f32& out);
-	b8 TryParse(std::string_view string, f64& out);
-	b8 TryParse(std::string_view string, Complex& out);
+	// { sign, whole, point, exp, end }
+	template <typename CharT, expect_type_t<CharT, char> = true>
+	auto DecomposeCharsFloating(CharT* begin, CharT* end)
+	{
+		if (end <= begin || tolower(*begin) == 'i' || tolower(*begin) == 'n') // inf, nan
+			return std::tuple{ end, end, end, end, end };
+		// decompose into (sign) + pre-digits + (point + (post-digits)) + (e + exponential)
+		auto* beg = (*begin == '+' || *begin == '-') ? begin + 1 : begin;
+		auto* point = static_cast<CharT*>(memchr(begin, '.', end - begin));
+		auto* exp = static_cast<CharT*>(memchr(begin, 'e', end - begin));
+		if (!exp)
+			exp = end;
+		if (!point)
+			point = exp;
+		return std::tuple{ begin, beg, point, exp, end };
+	}
+
+	template <typename T>
+	constexpr b8 TryParsePrimitive(std::string_view string, T& out)
+	{
+		const std::from_chars_result result = std::from_chars(string.data(), string.data() + string.size(), out);
+		const b8 hasNoError = (result.ec == std::errc{});
+		const b8 parsedFully = (result.ptr == string.data() + string.size());
+
+		return hasNoError && parsedFully;
+	}
+
+	constexpr b8 TryParse(std::string_view string, u32& out) { return TryParsePrimitive(string, out); }
+	constexpr b8 TryParse(std::string_view string, i32& out) { return TryParsePrimitive(string, out); }
+	constexpr b8 TryParse(std::string_view string, u64& out) { return TryParsePrimitive(string, out); }
+	constexpr b8 TryParse(std::string_view string, i64& out) { return TryParsePrimitive(string, out); }
+	constexpr b8 TryParse(std::string_view string, f32& out) { return TryParsePrimitive(string, out); }
+	constexpr b8 TryParse(std::string_view string, f64& out) { return TryParsePrimitive(string, out); }
+
+	template <typename F>
+	constexpr b8 TryParse(std::string_view string, ComplexF<F>& out) {
+		std::istringstream in(std::string{ string });
+		in >> out;
+		return static_cast<bool>(in); // allow eof, reject fail & bad
+	}
 
 	constexpr size_t MaxToStringBufferSize = 256;
 
@@ -239,23 +272,6 @@ namespace ASCII
 		});
 	}
 
-	// { sign, whole, point, exp, end }
-	template <typename CharT, expect_type_t<CharT, char> = true>
-	auto DecomposeCharsFloating(CharT* begin, CharT* end)
-	{
-		if (end <= begin || tolower(*begin) == 'i' || tolower(*begin) == 'n') // inf, nan
-			return std::tuple{ end, end, end, end, end };
-		// decompose into (sign) + pre-digits + (point + (post-digits)) + (e + exponential)
-		auto* beg = (*begin == '+' || *begin == '-') ? begin + 1 : begin;
-		auto* point = static_cast<CharT*>(memchr(begin, '.', end - begin));
-		auto* exp = static_cast<CharT*>(memchr(begin, 'e', end - begin));
-		if (!exp)
-			exp = end;
-		if (!point)
-			point = exp;
-		return std::tuple{ begin, beg, point, exp, end };
-	}
-
 	template <typename T>
 	std::to_chars_result ToCharsFloating(char* begin, char* end, const T& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0, std::chars_format format = std::chars_format::general)
 	{
@@ -274,7 +290,7 @@ namespace ASCII
 			const auto postPointDigits = std::max(static_cast<ptrdiff_t>(0), exp - point - 1);
 
 			// fill or (for post digits) truncate
-			for (auto& [pBase, fillRaw] : { std::tuple{ &exp, minPostDigits - postPointDigits }, std::tuple{ &beg, minPreDigits - prePointDigits} }) {
+			for (auto& [pBase, fillRaw] : { std::tuple{ &exp, minPostDigits - postPointDigits }, std::tuple{ &beg, minPreDigits - prePointDigits } }) {
 				auto fill = fillRaw;
 				if (!(pBase == &exp && !roundTrip))
 					fill = std::max(static_cast<ptrdiff_t>(0), fill);
@@ -307,14 +323,34 @@ namespace ASCII
 		}
 	}
 
-	std::string ToString(const u32& in);
-	std::string ToString(const i32& in);
-	std::string ToString(const u64& in);
-	std::string ToString(const i64& in);
-	std::string ToString(const f32& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0);
-	std::string ToString(const f64& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0);
-	std::string ToString(const void* in);
-	std::string ToString(const Complex& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0);
+	template <typename T, typename... Args>
+	std::string ToStringPrimitive(T&& in, Args&&... args)
+	{
+		return ToStringWithFixedBufferInput([&](const auto& begin, const auto& end) { return std::to_chars(begin, end, in, args...); });
+	}
+
+	template <typename T>
+	std::string ToStringFloating(T&& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0)
+	{
+		return ToStringWithFixedBufferInput([&](auto&& begin, auto&& end) { return ToCharsFloating(begin, end, in, roundTrip, minPreDigits, minPostDigits); });
+	}
+
+	inline std::string ToString(const u32& in) { return ToStringPrimitive(in); }
+	inline std::string ToString(const i32& in) { return ToStringPrimitive(in); }
+	inline std::string ToString(const u64& in) { return ToStringPrimitive(in); }
+	inline std::string ToString(const i64& in) { return ToStringPrimitive(in); }
+	inline std::string ToString(const f32& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0) { return ToStringFloating(in, roundTrip, minPreDigits, minPostDigits); }
+	inline std::string ToString(const f64& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0) { return ToStringFloating(in, roundTrip, minPreDigits, minPostDigits); }
+	inline std::string ToString(const void* in) { return ToStringPrimitive(reinterpret_cast<uintptr_t>(in), 16); }
+
+	template <typename F>
+	std::string ToString(const ComplexF<F>& in, b8 roundTrip = true, int minPreDigits = 0, int minPostDigits = 0)
+	{
+		auto result = ToStringFloating(in.GetRealPart(), roundTrip, minPreDigits, minPostDigits);
+		const auto imag = in.GetImaginaryPart();
+		if (imag != 0) result += (imag < 0 ? "" : "+") + ToStringFloating(imag, roundTrip, minPreDigits, minPostDigits) + "i";
+		return result;
+	}
 
 	// method ToString()
 	template <typename T, typename... Args, typename = decltype(std::declval<T>().ToString(std::declval<Args>()...))>

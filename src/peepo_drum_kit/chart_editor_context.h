@@ -74,7 +74,7 @@ namespace PeepoDrumKit
 		inline Time BeatToTime(Beat beat) const { return ChartSelectedCourse->TempoMap.BeatToTime(beat); }
 		inline Beat TimeToBeat(Time time) const { return ChartSelectedCourse->TempoMap.TimeToBeat(time); }
 		inline Beat TimeToBeat(Time time, bool truncTo0) const { return ChartSelectedCourse->TempoMap.TimeToBeat(time, truncTo0); }
-		inline Complex ToHBScrollBeat(Beat beat, Time time) const { return ChartSelectedCourse->TempoMap.ToHBScrollBeat(beat, time); }
+		inline ComplexF64 ToHBScrollBeat(Beat beat, Time time) const { return ChartSelectedCourse->TempoMap.ToHBScrollBeat(beat, time); }
 
 		Time GetUsedDuration() const { return GetUsedDuration(*ChartSelectedCourse); }
 		Time GetUsedDurationFast() const { return GetUsedDurationFast(*ChartSelectedCourse); }
