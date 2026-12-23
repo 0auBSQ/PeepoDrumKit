@@ -2948,7 +2948,7 @@ namespace PeepoDrumKit
 						if (listCount <= 0)
 							return true;
 
-						// BUG: It's possible to move two non-empty lyric changes on top of each other, which isn't a critical bug (as it's still handled correctly) 
+						// BUG: It's possible to move two non-empty lyric changes on top of each other, which isn't a critical bug (as it's still handled correctly)
 						//		but definitely annoying and a bit confusing
 						// => ensure last head < next head (existing last head == next head is kept)
 						// TODO: Rework LyricChange to be Beat+Duration based to avoid the problem all together and also simplify the rest of the code

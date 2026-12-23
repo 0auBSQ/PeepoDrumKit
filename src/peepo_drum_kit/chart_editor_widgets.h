@@ -126,9 +126,21 @@ namespace PeepoDrumKit
 		void DrawGui(ChartContext& context, const ChartPropertiesWindowIn& in, ChartPropertiesWindowOut& out);
 	};
 
+	struct ChartEventWidgetHelpers {
+		using Impl = struct ChartEventWidgetHelpersImpl; // defined in chart_editor_widgets.cpp
+		Impl* GetImpl(ChartContext& context, ChartTimeline& timeline, ChartCourse& course);
+
+		// define after Impl's definition
+		ChartEventWidgetHelpers();
+		~ChartEventWidgetHelpers();
+
+	private:
+		Impl* impl = nullptr;
+	};
+
 	struct ChartTempoWindow
 	{
-		void DrawGui(ChartContext& context, ChartTimeline& timeline);
+		void DrawGui(ChartContext& context, ChartTimeline& timeline, ChartEventWidgetHelpers& pHelpers);
 	};
 
 	struct ChartLyricsWindow
@@ -138,7 +150,7 @@ namespace PeepoDrumKit
 		b8 IsLyricInputActiveThisFrame, IsLyricInputActiveLastFrame;
 		b8 IsAllLyricsInputActiveThisFrame, IsAllLyricsInputActiveLastFrame;
 
-		void DrawGui(ChartContext& context, ChartTimeline& timeline);
+		void DrawGui(ChartContext& context, ChartTimeline& timeline, ChartEventWidgetHelpers& pHelpers);
 	};
 
 	struct GameCamera

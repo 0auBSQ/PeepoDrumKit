@@ -60,7 +60,17 @@ namespace PeepoDrumKit
 		constexpr BeatSortedList<TEvent> SortedTempoMap::* TempoMapMemberPointer = TempoMapMemberPointerHelper<TEvent>::value;
 
 		template <typename TEvent>
-		using ChartCourseListType = std::conditional_t<TempoMapMemberPointer<TEvent> == nullptr, BeatSortedList<TEvent>, SortedTempoMap>;
+		using ChartCourseUndoListType = std::conditional_t<TempoMapMemberPointer<TEvent> == nullptr, BeatSortedList<TEvent>, SortedTempoMap>;
+
+		template <GenericList List, typename ChartCourseT, typename expect_type_t<ChartCourseT, ChartCourse> = true>
+		constexpr __forceinline decltype(auto) GetChartCourseUndoList(ChartCourseT&& course)
+		{
+			using TEvent = GenericListItemType<List>;
+			if constexpr (TempoMapMemberPointer<TEvent> == nullptr)
+				return get<List>(std::forward<ChartCourseT>(course));
+			else
+				return (std::forward<ChartCourseT>(course).TempoMap); // member access; ()-enclosed for returning reference
+		}
 
 		template <auto SortedTempoMap::* EventList, typename TMap>
 		constexpr __forceinline decltype(auto) GetEventList(TMap&& MapOrList)
@@ -89,7 +99,7 @@ namespace PeepoDrumKit
 		constexpr std::string_view ActionPrefixUpdateAll = "Update All ";
 
 		template <typename TEvent>
-		static void RefreshChart(ChartCourse* Course, ChartCourseListType<TEvent>* Map)
+		static void RefreshChart(ChartCourse* Course, ChartCourseUndoListType<TEvent>* Map)
 		{
 			if constexpr (TempoMapMemberPointer<TEvent> != nullptr) { Map->RebuildAccessor(); Course->RecalculateNoteStates(); }
 			else if constexpr (expect_type_v<TEvent, Note>) { Course->RecalculateNoteStates(); }
@@ -98,9 +108,9 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		struct AddSingleChartEventBase : Undo::Command
 		{;
-			using ChartCourseListType = ChartCourseListType<TEvent>;
+			using ChartCourseUndoListType = ChartCourseUndoListType<TEvent>;
 			constexpr static auto EventList = TempoMapMemberPointer<TEvent>;
-			AddSingleChartEventBase(ChartCourse* course, ChartCourseListType* map, TEvent newValue) : Course(course), Map(map), NewValue(newValue) {}
+			AddSingleChartEventBase(ChartCourse* course, ChartCourseUndoListType* map, TEvent newValue) : Course(course), Map(map), NewValue(newValue) {}
 
 			void Undo() override
 			{
@@ -120,7 +130,7 @@ namespace PeepoDrumKit
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixAdd, DisplayNameOfChartEvent<TEvent>> }; }
 
 			ChartCourse* Course;
-			ChartCourseListType* Map;
+			ChartCourseUndoListType* Map;
 			TEvent NewValue;
 			std::optional<TEvent> ReplacedValue;
 		};
@@ -130,9 +140,9 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		struct AddMultipleChartEventsBase : Undo::Command
 		{
-			using ChartCourseListType = ChartCourseListType<TEvent>;
+			using ChartCourseUndoListType = ChartCourseUndoListType<TEvent>;
 			constexpr static auto EventList = TempoMapMemberPointer<TEvent>;
-			AddMultipleChartEventsBase(ChartCourse* course, ChartCourseListType* map, std::vector<TEvent> newValues) : Course(course), Map(map)
+			AddMultipleChartEventsBase(ChartCourse* course, ChartCourseUndoListType* map, std::vector<TEvent> newValues) : Course(course), Map(map)
 			{
 				for (const auto& event : newValues)
 					NewEvents.InsertOrUpdate(event); // merge new events
@@ -158,7 +168,7 @@ namespace PeepoDrumKit
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixAdd, DisplayNameOfChartEvents<TEvent>> }; }
 
 			ChartCourse* Course;
-			ChartCourseListType* Map;
+			ChartCourseUndoListType* Map;
 			BeatSortedList<TEvent> NewEvents;
 			std::vector<TEvent> ReplacedEvents;
 		};
@@ -168,10 +178,10 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		struct RemoveSingleChartEventBase : Undo::Command
 		{
-			using ChartCourseListType = ChartCourseListType<TEvent>;
+			using ChartCourseUndoListType = ChartCourseUndoListType<TEvent>;
 			constexpr static auto EventList = TempoMapMemberPointer<TEvent>;
-			RemoveSingleChartEventBase(ChartCourse* course, ChartCourseListType* map, TEvent oldValue) : Course(course), Map(map), OldValue(oldValue) { }
-			RemoveSingleChartEventBase(ChartCourse* course, ChartCourseListType* map, Beat beat) : Course(course), Map(map), OldValue(*GetEventList<EventList>(*Map).TryFindExactAtBeat(beat)) { assert(GetBeat(OldValue) == beat); }
+			RemoveSingleChartEventBase(ChartCourse* course, ChartCourseUndoListType* map, TEvent oldValue) : Course(course), Map(map), OldValue(oldValue) { }
+			RemoveSingleChartEventBase(ChartCourse* course, ChartCourseUndoListType* map, Beat beat) : Course(course), Map(map), OldValue(*GetEventList<EventList>(*Map).TryFindExactAtBeat(beat)) { assert(GetBeat(OldValue) == beat); }
 
 			void Undo() override { GetEventList<EventList>(*Map).InsertOrUpdate(OldValue); RefreshChart<TEvent>(Course, Map); }
 			void Redo() override { GetEventList<EventList>(*Map).RemoveAtBeat(GetBeat(OldValue)); RefreshChart<TEvent>(Course, Map); }
@@ -180,7 +190,7 @@ namespace PeepoDrumKit
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixRemove, DisplayNameOfChartEvent<TEvent>> }; }
 
 			ChartCourse* Course;
-			ChartCourseListType* Map;
+			ChartCourseUndoListType* Map;
 			TEvent OldValue;
 		};
 		template <typename TEvent>
@@ -189,9 +199,9 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		struct RemoveMultipleChartEventsBase : Undo::Command
 		{
-			using ChartCourseListType = ChartCourseListType<TEvent>;
+			using ChartCourseUndoListType = ChartCourseUndoListType<TEvent>;
 			constexpr static auto EventList = TempoMapMemberPointer<TEvent>;
-			RemoveMultipleChartEventsBase(ChartCourse* course, ChartCourseListType* map, std::vector<TEvent> oldValues) : Course(course), Map(map), OldValues(std::move(oldValues)) { }
+			RemoveMultipleChartEventsBase(ChartCourse* course, ChartCourseUndoListType* map, std::vector<TEvent> oldValues) : Course(course), Map(map), OldValues(std::move(oldValues)) { }
 
 			void Undo() override
 			{
@@ -209,7 +219,7 @@ namespace PeepoDrumKit
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixRemove, DisplayNameOfChartEvents<TEvent>> }; }
 
 			ChartCourse* Course;
-			ChartCourseListType* Map;
+			ChartCourseUndoListType* Map;
 			std::vector<TEvent> OldValues;
 		};
 		template <typename TEvent>
@@ -218,9 +228,9 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		struct AddSingleLongEventBase : Undo::Command
 		{
-			using ChartCourseListType = ChartCourseListType<TEvent>;
+			using ChartCourseUndoListType = ChartCourseUndoListType<TEvent>;
 			constexpr static auto EventList = TempoMapMemberPointer<TEvent>;
-			AddSingleLongEventBase(ChartCourse* course, ChartCourseListType* map, TEvent newValue, std::vector<TEvent> eventsToRemove) : Course(course), Map(map), NewValue(newValue), EventsToRemove(course, map, std::move(eventsToRemove)) { }
+			AddSingleLongEventBase(ChartCourse* course, ChartCourseUndoListType* map, TEvent newValue, std::vector<TEvent> eventsToRemove) : Course(course), Map(map), NewValue(newValue), EventsToRemove(course, map, std::move(eventsToRemove)) { }
 
 			void Undo() override
 			{
@@ -239,7 +249,7 @@ namespace PeepoDrumKit
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixAdd, DisplayNameOfLongChartEvent<TEvent>> }; }
 
 			ChartCourse* Course;
-			ChartCourseListType* Map;
+			ChartCourseUndoListType* Map;
 			TEvent NewValue;
 			RemoveMultipleChartEvents<TEvent> EventsToRemove;
 		};
@@ -249,9 +259,9 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		struct UpdateSingleChartEventBase : Undo::Command
 		{
-			using ChartCourseListType = ChartCourseListType<TEvent>;
+			using ChartCourseUndoListType = ChartCourseUndoListType<TEvent>;
 			constexpr static auto EventList = TempoMapMemberPointer<TEvent>;
-			UpdateSingleChartEventBase(ChartCourse* course, ChartCourseListType* map, TEvent newValue) : Course(course), Map(map), NewValue(newValue), OldValue(*GetEventList<EventList>(*Map).TryFindExactAtBeat(GetBeat(newValue))) { assert(GetBeat(newValue) == GetBeat(OldValue)); }
+			UpdateSingleChartEventBase(ChartCourse* course, ChartCourseUndoListType* map, TEvent newValue) : Course(course), Map(map), NewValue(newValue), OldValue(*GetEventList<EventList>(*Map).TryFindExactAtBeat(GetBeat(newValue))) { assert(GetBeat(newValue) == GetBeat(OldValue)); }
 
 			void Undo() override { GetEventList<EventList>(*Map).InsertOrUpdate(OldValue); RefreshChart<TEvent>(Course, Map); }
 			void Redo() override { GetEventList<EventList>(*Map).InsertOrUpdate(NewValue); RefreshChart<TEvent>(Course, Map); }
@@ -269,7 +279,7 @@ namespace PeepoDrumKit
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixUpdate, DisplayNameOfChartEvent<TEvent>> }; }
 
 			ChartCourse* Course;
-			ChartCourseListType* Map;
+			ChartCourseUndoListType* Map;
 			TEvent NewValue, OldValue;
 		};
 		template <typename TEvent>
@@ -278,10 +288,10 @@ namespace PeepoDrumKit
 		template <typename TEvent>
 		struct ReplaceAllChartEventsBase : Undo::Command
 		{
-			using ChartCourseListType = ChartCourseListType<TEvent>;
+			using ChartCourseUndoListType = ChartCourseUndoListType<TEvent>;
 			using SortedEventsList = BeatSortedList<TEvent>;
 			constexpr static auto EventList = TempoMapMemberPointer<TEvent>;
-			ReplaceAllChartEventsBase(ChartCourse* course, ChartCourseListType* map, SortedEventsList newValues) : Course(course), Map(map), NewValues(std::move(newValues)), OldValues(GetEventList<EventList>(*map)) { }
+			ReplaceAllChartEventsBase(ChartCourse* course, ChartCourseUndoListType* map, SortedEventsList newValues) : Course(course), Map(map), NewValues(std::move(newValues)), OldValues(GetEventList<EventList>(*map)) { }
 
 			void Undo() override { GetEventList<EventList>(*Map) = OldValues; RefreshChart<TEvent>(Course, Map); }
 			void Redo() override { GetEventList<EventList>(*Map) = NewValues; RefreshChart<TEvent>(Course, Map); }
@@ -299,7 +309,7 @@ namespace PeepoDrumKit
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixUpdateAll, DisplayNameOfChartEvents<TEvent>> }; }
 
 			ChartCourse* Course;
-			ChartCourseListType* Map;
+			ChartCourseUndoListType* Map;
 			SortedEventsList NewValues, OldValues;
 		};
 		template <typename TEvent>
@@ -317,42 +327,7 @@ namespace PeepoDrumKit
 	namespace Commands
 	{
 		// Specializations and aliases
-		using AddTempoChange = AddSingleChartEvent<TempoChange>;
-		using RemoveTempoChange = RemoveSingleChartEvent<TempoChange>;
 		using UpdateTempoChange = UpdateSingleChartEvent<TempoChange>;
-		using AddTimeSignatureChange = AddSingleChartEvent<TimeSignatureChange>;
-
-		using AddHiSpeedChange = AddSingleChartEvent<HiSpeedChange>;
-		using AddMultipleHiSpeedChanges = AddMultipleChartEvents<HiSpeedChange>;
-		using RemoveHiSpeedChange = RemoveSingleChartEvent<HiSpeedChange>;
-		using UpdateHiSpeedChange = UpdateSingleChartEvent<HiSpeedChange>;
-
-		using RemoveTimeSignatureChange = RemoveSingleChartEvent<TimeSignatureChange>;
-		using UpdateTimeSignatureChange = UpdateSingleChartEvent<TimeSignatureChange>;
-
-		using AddSudden = AddSingleChartEvent<SuddenChange>;
-		using RemoveSudden = RemoveSingleChartEvent<SuddenChange>;
-		using UpdateSudden = UpdateSingleChartEvent<SuddenChange>;
-
-		using AddJPOSScroll = AddSingleChartEvent<JPOSScrollChange>;
-		using RemoveJPOSScroll = RemoveSingleChartEvent<JPOSScrollChange>;
-		using UpdateJPOSScroll = UpdateSingleChartEvent<JPOSScrollChange>;
-
-		using AddGameType = AddSingleChartEvent<GameTypeChange>;
-		using RemoveGameType = RemoveSingleChartEvent<GameTypeChange>;
-		using UpdateGameType = UpdateSingleChartEvent<GameTypeChange>;
-
-		using AddScrollType = AddSingleChartEvent<ScrollType>;
-		using RemoveScrollType = RemoveSingleChartEvent<ScrollType>;
-		using UpdateScrollType = UpdateSingleChartEvent<ScrollType>;
-
-		using AddScrollChange = AddSingleChartEvent<ScrollChange>;
-		using AddMultipleScrollChanges = AddMultipleChartEvents<ScrollChange>;
-		using RemoveScrollChange = RemoveSingleChartEvent<ScrollChange>;
-		using UpdateScrollChange = UpdateSingleChartEvent<ScrollChange>;
-
-		using AddBarLineChange = AddSingleChartEvent<BarLineChange>;
-		using RemoveBarLineChange = RemoveSingleChartEvent<BarLineChange>;
 
 		template <>
 		struct UpdateSingleChartEvent<BarLineChange> : UpdateSingleChartEventBase<BarLineChange>
@@ -368,7 +343,6 @@ namespace PeepoDrumKit
 #endif
 			}
 		};
-		using UpdateBarLineChange = UpdateSingleChartEvent<BarLineChange>;
 
 		// NOTE: Creating a full copy of the new/old state for now because it's easy and there typically are only a very few number of GoGoRanges
 		template <>
@@ -378,7 +352,7 @@ namespace PeepoDrumKit
 			Undo::MergeResult TryMerge(Command& commandToMerge) override { return Undo::MergeResult::Failed; }
 			Undo::CommandInfo GetInfo() const override { return { ConstevalStrJoined<ActionPrefixAdd, DisplayNameOfChartEvent<GoGoRange>> }; }
 		};
-		using AddGoGoRange = ReplaceAllChartEvents<GoGoRange>;
+		using ReplaceAllGoGoRanges = ReplaceAllChartEvents<GoGoRange>;
 
 		using RemoveGoGoRange = RemoveSingleChartEvent<GoGoRange>;
 

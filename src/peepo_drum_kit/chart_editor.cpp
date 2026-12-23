@@ -1036,15 +1036,16 @@ namespace PeepoDrumKit
 		}
 		Gui::End();
 
+		ChartEventWidgetHelpers pEventWidgetHelpers = {};
 		if (Gui::Begin(UI_WindowName("TAB_LYRICS"), nullptr, ImGuiWindowFlags_None))
 		{
-			lyricsWindow.DrawGui(context, timeline);
+			lyricsWindow.DrawGui(context, timeline, pEventWidgetHelpers);
 		}
 		Gui::End();
 
 		if (Gui::Begin(UI_WindowName("TAB_EVENTS"), nullptr, ImGuiWindowFlags_None))
 		{
-			tempoWindow.DrawGui(context, timeline);
+			tempoWindow.DrawGui(context, timeline, pEventWidgetHelpers);
 		}
 		Gui::End();
 

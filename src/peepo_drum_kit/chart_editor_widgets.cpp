@@ -2635,7 +2635,174 @@ namespace PeepoDrumKit
 		return valueChanged;
 	}
 
-	void ChartTempoWindow::DrawGui(ChartContext& context, ChartTimeline& timeline)
+	struct ChartEventWidgetHelpersImpl
+	{
+		using Container = ChartEventWidgetHelpers;
+		ChartEventWidgetHelpersImpl(ChartContext& context, ChartTimeline& timeline, ChartCourse& course)
+			: context(context), timeline(timeline), course(course)
+		{ }
+
+		// Required values
+		ChartContext& context;
+		ChartTimeline& timeline;
+		ChartCourse& course;
+
+		// Helper values (automatically calculated on initialization)
+
+		const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
+
+		// NOTE: Specifically to prevent ugly "flashing" between add/remove labels during playback
+		const b8 disallowRemoveButton = (cursorBeat < Beat::Zero()) || context.GetIsPlayback();
+		const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeat < Beat::Zero());
+
+		const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
+		
+		// not directly used by note lists
+		using IsAnyItemNotInListSelectedT = std::array<b8, EnumCount<GenericList>>;
+		const IsAnyItemNotInListSelectedT isAnyItemNotInListSelected = GetIsAnyItemNotInListSelected();
+
+		// used by note lists
+		const b8 isAnyItemOtherThanNotesSelected = isAnyItemNotInListSelected[EnumToIndex(GenericList::Notes_Normal)];
+		
+		IsAnyItemNotInListSelectedT GetIsAnyItemNotInListSelected() const
+		{
+			IsAnyItemNotInListSelectedT res = {}; // all false
+			ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it)
+			{
+				// Notes have a list per branch, counted as one list here for existing usages
+				const auto itemList = IsNotesList(it.List) ? GenericList::Notes_Normal : it.List;
+				for (GenericList list = {}; list != GenericList::Count; IncrementEnum(list)) {
+					const auto checkedList = IsNotesList(list) ? GenericList::Notes_Normal : list;
+					if (itemList != checkedList) res[EnumToIndex(itemList)] = true;
+				}
+			});
+			return res;
+		}
+
+		// NOTE: This might seem like a strange design decision at first (hence it at least being optional)
+		//		 but the widgets here can only be used for inserting / editing (single) changes directly underneath the cursor
+		//		 which in case of an active selection (in the properties window) can become confusing
+		//		 since there then are multiple edit widgets shown to the user with similar labels yet that differ in functionality.
+		//		 To make it clear that selected items can only be edited via the properties window, these regular widgets here will therefore be disabled.
+		const b8 disableWidgetsBeacuseOfSelection = (*Settings.General.DisableTempoWindowWidgetsIfHasSelection && isAnyItemOtherThanNotesSelected);
+
+		// Helper functions
+
+		template <GenericList List, typename Func>
+		void WithID(Func&& func)
+		{
+			Gui::PushID(&get<List>(course));
+			std::forward<Func>(func)(cw_ints<List>);
+			Gui::PopID();
+		}
+
+		template <GenericList List>
+		constexpr auto EventAtCursor() const { return LastEventAtAndDefault<List>(course, cursorBeat); }
+
+		template <GenericList List, typename TEvent = GenericListItemType<List>, typename... TArgs>
+		void InsertOrUpdateAtCursor(const TEvent* eventAtCursor, TArgs&&... newArgs)
+		{
+			if (eventAtCursor == nullptr || GetBeat(*eventAtCursor) < cursorBeat)
+				context.Undo.Execute<Commands::AddSingleChartEvent<TEvent>>(&course, &Commands::GetChartCourseUndoList<List>(course), TEvent{ cursorBeat, std::forward<TArgs>(newArgs)... });
+			else
+				context.Undo.Execute<Commands::UpdateSingleChartEvent<TEvent>>(&course, &Commands::GetChartCourseUndoList<List>(course), TEvent{ GetBeat(*eventAtCursor), std::forward<TArgs>(newArgs)... });
+		}
+
+		template <GenericList List, typename TEvent = GenericListItemType<List>, typename TTuple, size_t... Is>
+		void InsertOrUpdateAtCursorFromTuple(const TEvent* eventAtCursor, TTuple&& newArgs, std::index_sequence<Is...>)
+		{
+			InsertOrUpdateAtCursor<List>(eventAtCursor, std::get<Is>(std::forward<TTuple>(newArgs))...);
+		}
+		template <GenericList List, typename TEvent = GenericListItemType<List>, typename TTuple>
+		void InsertOrUpdateAtCursorFromTuple(const TEvent* eventAtCursor, TTuple&& newArgs)
+		{
+			InsertOrUpdateAtCursorFromTuple<List>(eventAtCursor, std::forward<TTuple>(newArgs),
+				std::make_index_sequence<std::tuple_size_v<std::decay_t<TTuple>>>{});
+		}
+
+		template <GenericList List, typename TEvent = GenericListItemType<List>>
+		void RemoveAtCursor(const TEvent* eventAtCursor)
+		{
+			if (eventAtCursor != nullptr)
+				context.Undo.Execute<Commands::RemoveSingleChartEvent<TEvent>>(&course, &Commands::GetChartCourseUndoList<List>(course), GetBeat(*eventAtCursor));
+		}
+
+		template <GenericList List, typename TEvent = GenericListItemType<List>, typename... TArgs>
+		void PlaceRemoveOrAddButton(const TEvent* eventAtCursor, TArgs&&... newArgs)
+		{
+			Gui::BeginDisabled(disableEditingAtPlayCursor);
+			if (!disallowRemoveButton && eventAtCursor != nullptr && GetBeat(*eventAtCursor) >= cursorBeat)
+			{
+				if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
+					RemoveAtCursor<List>(eventAtCursor);
+			}
+			else
+			{
+				if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
+					InsertOrUpdateAtCursor<List>(eventAtCursor, std::forward<decltype(newArgs)>(newArgs)...);
+			}
+			Gui::EndDisabled();
+		};
+
+		template <GenericList List, typename TEvent = GenericListItemType<List>, typename... TArgs>
+		void PlaceSetFromRangeButtonWithKey(const TEvent* eventAtCursor, cstr key, TArgs&&... getArgs)
+		{
+			Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
+			Gui::BeginDisabled(!hasRangeSelection);
+			if (SpriteButton(key, context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
+			{
+				if constexpr (!std::conjunction_v<std::bool_constant<std::is_invocable_v<TArgs>>...>) // just values
+					InsertOrUpdateAtCursor<List>(eventAtCursor, std::forward<TArgs>(getArgs)...);
+				else // functions, each returns either value or a tuple of multiple values
+					InsertOrUpdateAtCursorFromTuple<List>(eventAtCursor, std::tuple_cat(std::tuple(std::forward<TArgs>(getArgs)())...));
+			}
+			Gui::EndDisabled();
+		};
+		template <GenericList List, typename TEvent = GenericListItemType<List>, typename... TArgs>
+		void PlaceSetFromRangeButton(const TEvent* eventAtCursor, TArgs&&... getArgs)
+		{
+			PlaceSetFromRangeButtonWithKey<List>(eventAtCursor, UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), std::forward<TArgs>(getArgs)...);
+		};
+
+		template <GenericList List>
+		void PlaceInsertAtSelectionButton()
+		{
+			Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
+			Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList{ List })]);
+			if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
+				timeline.ExecuteConvertSelectionToEvents<List>(context);
+			Gui::EndDisabled();
+		};
+	};
+
+	// prevent re-allocating whenever a new helper is used (would cause lags)
+	static std::vector<std::optional<ChartEventWidgetHelpersImpl>> chartEventWidgetHelpersImplPool = {};
+
+	ChartEventWidgetHelpers::Impl* ChartEventWidgetHelpers::GetImpl(ChartContext& context, ChartTimeline& timeline, ChartCourse& course)
+	{
+		if (impl != nullptr)
+			return impl;
+		for (auto& buf : chartEventWidgetHelpersImplPool) {
+			if (!buf.has_value()) {
+				buf.emplace(context, timeline, course);
+				return impl = &buf.value();
+			}
+		}
+		return impl = &chartEventWidgetHelpersImplPool.emplace_back(std::in_place, context, timeline, course).value();
+	}
+	ChartEventWidgetHelpers::ChartEventWidgetHelpers() = default;
+	ChartEventWidgetHelpers::~ChartEventWidgetHelpers()
+	{
+		auto& pool = chartEventWidgetHelpersImplPool;
+		if (impl == nullptr)
+			return;
+		auto idx = (reinterpret_cast<char*>(impl) - reinterpret_cast<char*>(pool.data())) / sizeof(pool[0]);
+		pool[idx].reset();
+		if (idx + 1 == pool.size())
+			pool.pop_back();
+	}
+
+	void ChartTempoWindow::DrawGui(ChartContext& context, ChartTimeline& timeline, ChartEventWidgetHelpers& pHelpers)
 	{
 		Gui::UpdateSmoothScrollWindow();
 
@@ -2716,575 +2883,317 @@ namespace PeepoDrumKit
 
 		if (Gui::CollapsingHeader(UI_Str("DETAILS_CHART_EVENT_EVENTS"), ImGuiTreeNodeFlags_DefaultOpen))
 		{
-			b8 isAnyItemOtherThanNotesSelected = false;
-			b8 isAnyItemNotInListSelected[EnumCount<GenericList>] = {}; // all false
-			ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it)
-			{
-				if (!IsNotesList(it.List)) isAnyItemOtherThanNotesSelected = true;
-				for (GenericList list = {}; list != GenericList::Count; IncrementEnum(list)) {
-					if (it.List != list) isAnyItemNotInListSelected[EnumToIndex(list)] = true;
-				}
-			});
-
 			if (Gui::Property::BeginTable(ImGuiTableFlags_BordersInner))
 			{
-				// NOTE: This might seem like a strange design decision at first (hence it at least being optional)
-				//		 but the widgets here can only be used for inserting / editing (single) changes directly underneath the cursor
-				//		 which in case of an active selection (in the properties window) can become confusing
-				//		 since there then are multiple edit widgets shown to the user with similar labels yet that differ in functionality.
-				//		 To make it clear that selected items can only be edited via the properties window, these regular widgets here will therefore be disabled.
-				b8 disableWidgetsBeacuseOfSelection = false;
-				if (*Settings.General.DisableTempoWindowWidgetsIfHasSelection && isAnyItemOtherThanNotesSelected)
-					disableWidgetsBeacuseOfSelection = true;
+				auto& helpers = *pHelpers.GetImpl(context, timeline, course);
 
-				const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
-				// NOTE: Specifically to prevent ugly "flashing" between add/remove labels during playback
-				const b8 disallowRemoveButton = (cursorBeat < Beat::Zero()) || context.GetIsPlayback();
-				const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeat < Beat::Zero());
-
-				const auto [tempoChangeAtCursor, tempoChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::TempoChanges>(course, cursorBeat);
-				const Tempo tempoAtCursor = tempoChangeAtCursorOrDefault.Tempo;
-				auto insertOrUpdateCursorTempoChange = [&](Tempo newTempo)
+				Tempo tempoAtCursor = {};
+				helpers.WithID<GenericList::TempoChanges>([&](auto List)
 				{
-					if (tempoChangeAtCursor == nullptr || tempoChangeAtCursor->Beat != cursorBeat)
-						context.Undo.Execute<Commands::AddTempoChange>(&course, &course.TempoMap, TempoChange(cursorBeat, newTempo));
-					else
-						context.Undo.Execute<Commands::UpdateTempoChange>(&course, &course.TempoMap, TempoChange(cursorBeat, newTempo));
-				};
-
-				Gui::Property::Property([&]
-				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					if (Tempo v = tempoAtCursor; GuiDragLabel(UI_Str("EVENT_TEMPO"), &v.BPM, 1.0f, MinBPM, MaxBPM, ImGuiSliderFlags_AlwaysClamp))
-						insertOrUpdateCursorTempoChange(v);
-					Gui::EndDisabled();
-				});
-				Gui::Property::Value([&]
-				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					if (Tempo v = tempoAtCursor; Gui::SpinFloat("##TempoAtCursor", &v.BPM, 1.0f, 10.0f, "%g BPM", ImGuiInputTextFlags_None))
-						insertOrUpdateCursorTempoChange(Tempo(Clamp(v.BPM, MinBPM, MaxBPM)));
-
-					Gui::PushID(&course.TempoMap.Tempo);
-					if (!disallowRemoveButton && tempoChangeAtCursor != nullptr && tempoChangeAtCursor->Beat == cursorBeat)
+					const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+					tempoAtCursor = atCursorOrDefault.Tempo;
+					Gui::Property::Property([&]
 					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveTempoChange>(&course, &course.TempoMap, cursorBeat);
-					}
-					else
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (Tempo v = tempoAtCursor; GuiDragLabel(UI_Str("EVENT_TEMPO"), &v.BPM, 1.0f, MinBPM, MaxBPM, ImGuiSliderFlags_AlwaysClamp))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, v);
+						Gui::EndDisabled();
+					});
+					Gui::Property::Value([&]
 					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-							insertOrUpdateCursorTempoChange(tempoAtCursor);
-					}
-					Gui::EndDisabled();
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (Tempo v = tempoAtCursor; Gui::SpinFloat("##TempoAtCursor", &v.BPM, 1.0f, 10.0f, "%g BPM", ImGuiInputTextFlags_None))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, Tempo(Clamp(v.BPM, MinBPM, MaxBPM)));
 
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::TempoChanges)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::TempoChanges>(context);
-					Gui::EndDisabled();
-
-					Gui::PopID();
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, tempoAtCursor);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_TIME_SIGNATURE"), [&]
 				{
-					const auto [signatureChangeAtCursor, signatureChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::SignatureChanges>(course, cursorBeat);
-					const TimeSignature signatureAtCursor = signatureChangeAtCursorOrDefault.Signature;
-					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
-					auto insertOrUpdateCursorSignatureChange = [&](TimeSignature newSignature)
+					helpers.WithID<GenericList::SignatureChanges>([&](auto List)
 					{
-						if (!IsTimeSignatureSupported(newSignature)) return;
-						if (signatureChangeAtCursor == nullptr || signatureChangeAtCursor->Beat != cursorBeat)
-							context.Undo.Execute<Commands::AddTimeSignatureChange>(&course, &course.TempoMap, TimeSignatureChange(cursorBeat, newSignature));
-						else
-							context.Undo.Execute<Commands::UpdateTimeSignatureChange>(&course, &course.TempoMap, TimeSignatureChange(cursorBeat, newSignature));
-					};
+						const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+						const TimeSignature signatureAtCursor = atCursorOrDefault.Signature;
 
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					// Gui::SetNextItemWidth(-1.0f); // Ignored by GuiInputFraction
-					if (ivec2 v = { signatureAtCursor.Numerator, signatureAtCursor.Denominator };
-						GuiInputFraction("##SignatureAtCursor", &v, ivec2(MinTimeSignatureValue, MaxTimeSignatureValue), 1, 4,
-							!IsTimeSignatureSupported(signatureAtCursor) ? &InputTextWarningTextColor : nullptr, " / ", 1)
-						) {
-						insertOrUpdateCursorSignatureChange(TimeSignature(v[0], v[1]));
-					}
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						// Gui::SetNextItemWidth(-1.0f); // Ignored by GuiInputFraction
+						if (ivec2 v = { signatureAtCursor.Numerator, signatureAtCursor.Denominator };
+							GuiInputFraction("##SignatureAtCursor", &v, ivec2(MinTimeSignatureValue, MaxTimeSignatureValue), 1, 4,
+								!IsTimeSignatureSupported(signatureAtCursor) ? &InputTextWarningTextColor : nullptr, " / ", 1)
+							) {
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, TimeSignature(v[0], v[1]));
+						}
 
-					Gui::PushID(&course.TempoMap.Signature);
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!hasRangeSelection);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-					{
-						insertOrUpdateCursorSignatureChange(TimeSignature::FromDuration(context.RangeSelection.GetDuration()).GetSimplified(4));
-					}
-					Gui::EndDisabled();
-					if (!disallowRemoveButton && signatureChangeAtCursor != nullptr && signatureChangeAtCursor->Beat == cursorBeat)
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveTimeSignatureChange>(&course, &course.TempoMap, cursorBeat);
-					}
-					else
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-							insertOrUpdateCursorSignatureChange(signatureAtCursor);
-					}
-					Gui::EndDisabled();
+						helpers.PlaceSetFromRangeButton<List>(atCursor, [&] { return TimeSignature::FromDuration(context.RangeSelection.GetDuration()).GetSimplified(4); });
 
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::SignatureChanges)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::SignatureChanges>(context);
-					Gui::EndDisabled();
-
-					Gui::PopID();
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, signatureAtCursor);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
-
-				const auto [scrollChangeChangeAtCursor, scrollChangeChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::ScrollChanges>(course, cursorBeat);
-				const Complex scrollSpeedAtCursor = scrollChangeChangeAtCursorOrDefault.ScrollSpeed;
-				auto insertOrUpdateCursorScrollSpeedChange = [&](Complex newScrollSpeed)
-				{
-					if (scrollChangeChangeAtCursor == nullptr || scrollChangeChangeAtCursor->BeatTime != cursorBeat)
-						context.Undo.Execute<Commands::AddScrollChange>(&course, &course.ScrollChanges, ScrollChange { cursorBeat, newScrollSpeed });
-					else
-						context.Undo.Execute<Commands::UpdateScrollChange>(&course, &course.ScrollChanges, ScrollChange { cursorBeat, newScrollSpeed });
-				};
 
 				static EScrollUnit unit = EScrollUnit::Scroll;
-				Gui::Property::Property([&]
+				helpers.WithID<GenericList::ScrollChanges>([&](auto List)
 				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					if (f32 v = scrollSpeedAtCursor.GetRealPart(); DragLabelInUnit(UI_Str("EVENT_SCROLL_SPEED"), &v, unit, tempoAtCursor))
-						insertOrUpdateCursorScrollSpeedChange(Complex(v, scrollSpeedAtCursor.GetImaginaryPart()));
-					Gui::EndDisabled();
-				});
-				Gui::Property::Value([&]
-				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f); Gui::SameLineMultiWidget(3, [&](const Gui::MultiWidgetIt& i)
+					const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+					const Complex scrollSpeedAtCursor = atCursorOrDefault.ScrollSpeed;
+
+					Gui::Property::Property([&]
 					{
-						if (i.Index == 0)
-						{
-							if (f32 v = scrollSpeedAtCursor.GetRealPart(); SpinInUnit("##ScrollSpeedAtCursor", &v, unit, "%g", tempoAtCursor))
-								insertOrUpdateCursorScrollSpeedChange(Complex(v, scrollSpeedAtCursor.GetImaginaryPart()));
-						}
-						else if (i.Index == 1)
-						{
-							if (f32 v = scrollSpeedAtCursor.GetImaginaryPart(); SpinInUnit("##ScrollSpeedAtCursorImag", &v, unit, "%gi", tempoAtCursor))
-								insertOrUpdateCursorScrollSpeedChange(Complex(scrollSpeedAtCursor.GetRealPart(), v));
-						}
-						else if (i.Index == 2)
-						{
-							Gui::ComboEnum("##ScrollSpeedUnit", &unit, scrollUnitNames);
-						}
-						return false;
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (f32 v = scrollSpeedAtCursor.GetRealPart(); DragLabelInUnit(UI_Str("EVENT_SCROLL_SPEED"), &v, unit, tempoAtCursor))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, Complex(v, scrollSpeedAtCursor.GetImaginaryPart()));
+						Gui::EndDisabled();
 					});
-
-					Gui::PushID(&course.ScrollChanges);
-					if (!disallowRemoveButton && scrollChangeChangeAtCursor != nullptr && scrollChangeChangeAtCursor->BeatTime == cursorBeat)
+					Gui::Property::Value([&]
 					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveScrollChange>(&course, &course.ScrollChanges, cursorBeat);
-					}
-					else
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-							insertOrUpdateCursorScrollSpeedChange(scrollSpeedAtCursor);
-					}
-					Gui::EndDisabled();
-
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::ScrollChanges)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::ScrollChanges>(context);
-					Gui::EndDisabled();
-
-					Gui::PopID();
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f); Gui::SameLineMultiWidget(3, [&](const Gui::MultiWidgetIt& i)
+						{
+							if (i.Index == 0) {
+								if (f32 v = scrollSpeedAtCursor.GetRealPart(); SpinInUnit("##ScrollSpeedAtCursor", &v, unit, "%g", tempoAtCursor))
+									helpers.InsertOrUpdateAtCursor<List>(atCursor, Complex(v, scrollSpeedAtCursor.GetImaginaryPart()));
+							} else if (i.Index == 1) {
+								if (f32 v = scrollSpeedAtCursor.GetImaginaryPart(); SpinInUnit("##ScrollSpeedAtCursorImag", &v, unit, "%gi", tempoAtCursor))
+									helpers.InsertOrUpdateAtCursor<List>(atCursor, Complex(scrollSpeedAtCursor.GetRealPart(), v));
+							} else if (i.Index == 2) {
+								Gui::ComboEnum("##ScrollSpeedUnit", &unit, scrollUnitNames);
+							}
+							return false;
+						});
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, scrollSpeedAtCursor);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_BAR_LINE_VISIBILITY"), [&]
 				{
-					const auto [barLineChangeAtCursor, barLineChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::BarLineChanges>(course, cursorBeat);
-					b8 isVisible = barLineChangeAtCursorOrDefault.IsVisible;
-					auto insertOrUpdateCursorBarLineChange = [&](i8 newVisibility)
+					helpers.WithID<GenericList::BarLineChanges>([&](auto List)
 					{
-						if (barLineChangeAtCursor == nullptr || barLineChangeAtCursor->BeatTime != cursorBeat)
-							context.Undo.Execute<Commands::AddBarLineChange>(&course, &course.BarLineChanges, BarLineChange { cursorBeat, newVisibility == 0 });
-						else
-							context.Undo.Execute<Commands::UpdateBarLineChange>(&course, &course.BarLineChanges, BarLineChange { cursorBeat, newVisibility == 0 });
-					};
+						const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+						b8 isVisible = atCursorOrDefault.IsVisible;
 
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					if (i8 v = isVisible ? 0 : 1; GuiEnumLikeButtons("##OnOffBarLineAtCursor", &v, UI_Str("BAR_LINE_VISIBILITY_VISIBLE"), UI_Str("BAR_LINE_VISIBILITY_HIDDEN")))
-						insertOrUpdateCursorBarLineChange(v);
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (i8 v = isVisible ? 0 : 1; GuiEnumLikeButtons("##OnOffBarLineAtCursor", &v, UI_Str("BAR_LINE_VISIBILITY_VISIBLE"), UI_Str("BAR_LINE_VISIBILITY_HIDDEN")))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, v == 0);
 
-					Gui::PushID(&course.BarLineChanges);
-					if (!disallowRemoveButton && barLineChangeAtCursor != nullptr && barLineChangeAtCursor->BeatTime == cursorBeat)
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveBarLineChange>(&course, &course.BarLineChanges, cursorBeat);
-					}
-					else
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-							insertOrUpdateCursorBarLineChange(isVisible);
-					}
-					Gui::EndDisabled();
-
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::BarLineChanges)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::BarLineChanges>(context);
-					Gui::EndDisabled();
-
-					Gui::PopID();
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, isVisible);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_GAME_TYPE"), [&]
 				{
-					auto& changes = course.GameTypeChanges;
-					const bool atCursor = changes.TryFindExactAtBeat(cursorBeat) != nullptr;
-					auto type = LastEventAtOrDefault<GenericList::GameTypeChanges>(course, cursorBeat).Type;
-					Gui::PushID(&changes);
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					const bool changed = GuiEnumLikeButtons("##GameType", &type, "Taiko", "Bongo");
-					const bool remove = atCursor && !disallowRemoveButton;
-					const bool clicked = Gui::Button(remove ? UI_WindowName("ACT_EVENT_REMOVE") : UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f });
-					if (clicked && remove)
-						context.Undo.Execute<Commands::RemoveGameType>(&course, &changes, cursorBeat);
-					else if (changed || clicked)
+					helpers.WithID<GenericList::GameTypeChanges>([&](auto List)
 					{
-						if (atCursor)
-							context.Undo.Execute<Commands::UpdateGameType>(&course, &changes, GameTypeChange{ cursorBeat, type });
-						else
-							context.Undo.Execute<Commands::AddGameType>(&course, &changes, GameTypeChange{ cursorBeat, type });
-					}
-					Gui::EndDisabled();
+						const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+						auto typeAtCursor = atCursorOrDefault.Type;
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (GuiEnumLikeButtons("##GameType", &typeAtCursor, "Taiko", "Bongo"))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, typeAtCursor);
 
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::GameTypeChanges)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::GameTypeChanges>(context);
-					Gui::EndDisabled();
-					Gui::PopID();
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, typeAtCursor);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_SCROLL_TYPE"), [&]
 				{
-						const auto [ScrollTypeAtCursor, ScrollTypeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::ScrollType>(course, cursorBeat);
-						ScrollMethod v = ScrollTypeAtCursorOrDefault.Method;
-						auto insertOrUpdateCursorScrollType = [&](ScrollMethod newMethod)
-						{
-							if (ScrollTypeAtCursor == nullptr || ScrollTypeAtCursor->BeatTime != cursorBeat)
-								context.Undo.Execute<Commands::AddScrollType>(&course, &course.ScrollTypes, ScrollType{ cursorBeat, newMethod });
-							else
-								context.Undo.Execute<Commands::UpdateScrollType>(&course, &course.ScrollTypes, ScrollType{ cursorBeat, newMethod });
-						};
+					helpers.WithID<GenericList::ScrollType>([&](auto List)
+					{
+						const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+						ScrollMethod v = atCursorOrDefault.Method;
 
-						Gui::BeginDisabled(disableEditingAtPlayCursor);
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
 						Gui::SetNextItemWidth(-1.0f);
 						if (GuiEnumLikeButtons("##ScrollTypeAtCursor", &v, UI_Str("SCROLL_TYPE_NMSCROLL"), UI_Str("SCROLL_TYPE_HBSCROLL"), UI_Str("SCROLL_TYPE_BMSCROLL")))
-							insertOrUpdateCursorScrollType(v);
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, v);
 
-						Gui::PushID(&course.ScrollTypes);
-						if (!disallowRemoveButton && ScrollTypeAtCursor != nullptr && ScrollTypeAtCursor->BeatTime == cursorBeat)
-						{
-							if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-								context.Undo.Execute<Commands::RemoveScrollType>(&course, &course.ScrollTypes, cursorBeat);
-						}
-						else
-						{
-							if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-								insertOrUpdateCursorScrollType(ScrollTypeAtCursorOrDefault.Method);
-						}
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, v);
 						Gui::EndDisabled();
-
-						Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-						Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::ScrollType)]);
-						if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-							timeline.ExecuteConvertSelectionToEvents<GenericList::ScrollType>(context);
-						Gui::EndDisabled();
-
-						Gui::PopID();
-				});
-
-				const auto [hiSpeedChangeChangeAtCursor, hiSpeedChangeChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::HiSpeedChanges>(course, cursorBeat);
-				const Complex hiSpeedAtCursor = hiSpeedChangeChangeAtCursorOrDefault.HiSpeed;
-				auto insertOrUpdateCursorHiSpeedChange = [&](Complex newHiSpeed)
-				{
-					if (hiSpeedChangeChangeAtCursor == nullptr || hiSpeedChangeChangeAtCursor->Beat != cursorBeat)
-						context.Undo.Execute<Commands::AddHiSpeedChange>(&course, &course.TempoMap, HiSpeedChange{ cursorBeat, newHiSpeed });
-					else
-						context.Undo.Execute<Commands::UpdateHiSpeedChange>(&course, &course.TempoMap, HiSpeedChange{ cursorBeat, newHiSpeed });
-				};
-
-				Gui::Property::Property([&]
-				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					if (f32 v = hiSpeedAtCursor.GetRealPart(); DragLabelInUnit(UI_Str("EVENT_HISPEED"), &v, unit, tempoAtCursor))
-						insertOrUpdateCursorHiSpeedChange(Complex(v, hiSpeedAtCursor.GetImaginaryPart()));
-					Gui::EndDisabled();
-				});
-				Gui::Property::Value([&]
-				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f); Gui::SameLineMultiWidget(3, [&](const Gui::MultiWidgetIt& i)
-					{
-						if (i.Index == 0)
-						{
-							if (f32 v = hiSpeedAtCursor.GetRealPart(); SpinInUnit("##HiSpeedAtCursor", &v, unit, "%g", tempoAtCursor))
-								insertOrUpdateCursorHiSpeedChange(Complex(v, hiSpeedAtCursor.GetImaginaryPart()));
-						}
-						else if (i.Index == 1)
-						{
-							if (f32 v = hiSpeedAtCursor.GetImaginaryPart(); SpinInUnit("##HiSpeedAtCursorImag", &v, unit, "%gi", tempoAtCursor))
-								insertOrUpdateCursorHiSpeedChange(Complex(hiSpeedAtCursor.GetRealPart(), v));
-						}
-						else if (i.Index == 2)
-						{
-							Gui::ComboEnum("##HiSpeedUnit", &unit, scrollUnitNames); // unit shared with scroll speed
-						}
-						return false;
+						helpers.PlaceInsertAtSelectionButton<List>();
 					});
-
-					Gui::PushID(&course.TempoMap.HiSpeed);
-					if (!disallowRemoveButton && hiSpeedChangeChangeAtCursor != nullptr && hiSpeedChangeChangeAtCursor->Beat == cursorBeat)
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveHiSpeedChange>(&course, &course.TempoMap, cursorBeat);
-					}
-					else
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-							insertOrUpdateCursorHiSpeedChange(hiSpeedAtCursor);
-					}
-					Gui::EndDisabled();
-
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::HiSpeedChanges)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::HiSpeedChanges>(context);
-					Gui::EndDisabled();
-
-					Gui::PopID();
 				});
 
-				const auto [JPOSScrollChangeAtCursor, JPOSScrollChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::JPOSScroll>(course, cursorBeat);
-				const Complex JPOSScrollMoveAtCursor = JPOSScrollChangeAtCursorOrDefault.Move;
-				const f32 JPOSScrollDurationAtCursor = JPOSScrollChangeAtCursorOrDefault.Duration;
-				auto insertOrUpdateCursorJPOSScrollChange = [&](Complex newMove, f32 newDuration)
+				helpers.WithID<GenericList::HiSpeedChanges>([&](auto List)
 				{
-					if (JPOSScrollChangeAtCursor == nullptr || JPOSScrollChangeAtCursor->BeatTime != cursorBeat)
-						context.Undo.Execute<Commands::AddJPOSScroll>(&course, &course.JPOSScrollChanges, JPOSScrollChange{ cursorBeat, newMove, newDuration });
-					else
-						context.Undo.Execute<Commands::UpdateJPOSScroll>(&course, &course.JPOSScrollChanges, JPOSScrollChange{ cursorBeat, newMove, newDuration });
-				};
+					const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+					const Complex hiSpeedAtCursor = atCursorOrDefault.HiSpeed;
 
-				Gui::Property::Property([&]
-				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					if (Complex v = JPOSScrollMoveAtCursor;
-						GuiDragLabel(UI_Str("EVENT_JPOS_SCROLL"), &reinterpret_cast<f32*>(&(v.cpx))[0], 0.5f, MinJPOSScrollMove, MaxJPOSScrollMove, ImGuiSliderFlags_AlwaysClamp))
-						insertOrUpdateCursorJPOSScrollChange(v, JPOSScrollDurationAtCursor);
-					Gui::EndDisabled();
+					Gui::Property::Property([&]
+					{
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (f32 v = hiSpeedAtCursor.GetRealPart(); DragLabelInUnit(UI_Str("EVENT_HISPEED"), &v, unit, tempoAtCursor))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, Complex(v, hiSpeedAtCursor.GetImaginaryPart()));
+						Gui::EndDisabled();
+					});
+					Gui::Property::Value([&]
+					{
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f); Gui::SameLineMultiWidget(3, [&](const Gui::MultiWidgetIt& i)
+						{
+							if (i.Index == 0) {
+								if (f32 v = hiSpeedAtCursor.GetRealPart(); SpinInUnit("##HiSpeedAtCursor", &v, unit, "%g", tempoAtCursor))
+									helpers.InsertOrUpdateAtCursor<List>(atCursor, Complex(v, hiSpeedAtCursor.GetImaginaryPart()));
+							} else if (i.Index == 1) {
+								if (f32 v = hiSpeedAtCursor.GetImaginaryPart(); SpinInUnit("##HiSpeedAtCursorImag", &v, unit, "%gi", tempoAtCursor))
+									helpers.InsertOrUpdateAtCursor<List>(atCursor, Complex(hiSpeedAtCursor.GetRealPart(), v));
+							} else if (i.Index == 2) {
+								Gui::ComboEnum("##HiSpeedUnit", &unit, scrollUnitNames); // unit shared with scroll speed
+							}
+							return false;
+						});
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, hiSpeedAtCursor);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
-				Gui::Property::Value([&]
-				{
-					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
 
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f); Gui::SameLineMultiWidget(2, [&](const Gui::MultiWidgetIt& i)
+				helpers.WithID<GenericList::JPOSScroll>([&](auto List)
+				{
+					const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+					const Complex moveAtCursor = atCursorOrDefault.Move;
+					const f32 durationAtCursor = atCursorOrDefault.Duration;
+
+					Gui::Property::Property([&]
+					{
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (Complex v = moveAtCursor;
+							GuiDragLabel(UI_Str("EVENT_JPOS_SCROLL"), &reinterpret_cast<f32*>(&(v.cpx))[0], 0.5f, MinJPOSScrollMove, MaxJPOSScrollMove, ImGuiSliderFlags_AlwaysClamp)
+							)
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, v, durationAtCursor);
+						Gui::EndDisabled();
+					});
+					Gui::Property::Value([&]
+					{
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f); Gui::SameLineMultiWidget(2, [&](const Gui::MultiWidgetIt& i)
 						{
 							if (i.Index == 0)
 							{
-								if (Complex v = JPOSScrollMoveAtCursor;
-									Gui::SpinFloat("##JPOSScrollMoveAtCursor", &reinterpret_cast<f32*>(&(v.cpx))[0], 1.f, 5.f, "%gpx"))
-									insertOrUpdateCursorJPOSScrollChange(
+								if (Complex v = moveAtCursor;
+									Gui::SpinFloat("##JPOSScrollMoveAtCursor", &reinterpret_cast<f32*>(&(v.cpx))[0], 1.f, 5.f, "%gpx")
+									)
+									helpers.InsertOrUpdateAtCursor<List>(atCursor,
 										Complex(Clamp(v.GetRealPart(), MinJPOSScrollMove, MaxJPOSScrollMove), Clamp(v.GetImaginaryPart(), MinJPOSScrollMove, MaxJPOSScrollMove)),
-										JPOSScrollDurationAtCursor);
+										durationAtCursor);
 							}
 							else
 							{
-								if (Complex v = JPOSScrollMoveAtCursor;
+								if (Complex v = moveAtCursor;
 									Gui::SpinFloat("##JPOSScrollMoveCursorImag", &reinterpret_cast<f32*>(&(v.cpx))[1], 1.f, 5.f, "%gipx"))
-									insertOrUpdateCursorJPOSScrollChange(
+									helpers.InsertOrUpdateAtCursor<List>(atCursor,
 										Complex(Clamp(v.GetRealPart(), MinJPOSScrollMove, MaxJPOSScrollMove), Clamp(v.GetImaginaryPart(), MinJPOSScrollMove, MaxJPOSScrollMove)),
-										JPOSScrollDurationAtCursor);
+										durationAtCursor);
 							}
 							return false;
 						});
 
-					Gui::SetNextItemWidth(getInsertButtonWidth());
-					if (f32 v = JPOSScrollDurationAtCursor;
-						Gui::SpinFloat("##JPOSScrollDurationAtCursor", &v, .1f, .5f, "%gs"))
-						insertOrUpdateCursorJPOSScrollChange(
-							JPOSScrollMoveAtCursor, Clamp(v, MinJPOSScrollDuration, MaxJPOSScrollDuration)
-						);
+						Gui::SetNextItemWidth(getInsertButtonWidth());
+						if (f32 v = durationAtCursor;
+							Gui::SpinFloat("##JPOSScrollDurationAtCursor", &v, .1f, .5f, "%gs")
+							)
+							helpers.InsertOrUpdateAtCursor<List>(atCursor,
+								moveAtCursor, Clamp(v, MinJPOSScrollDuration, MaxJPOSScrollDuration));
+						helpers.PlaceSetFromRangeButton<List>(atCursor,
+							[&]{ return std::forward_as_tuple(moveAtCursor, Clamp(context.GetRangeSelectionDuration().ToSec_F32(), MinJPOSScrollDuration, MaxJPOSScrollDuration)); });
 
-					Gui::PushID(&course.JPOSScrollChanges);
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!hasRangeSelection);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-					{
-						insertOrUpdateCursorJPOSScrollChange(
-							JPOSScrollMoveAtCursor, Clamp(context.GetRangeSelectionDuration().ToSec_F32(), MinJPOSScrollDuration, MaxJPOSScrollDuration)
-						);
-					}
-					Gui::EndDisabled();
-					if (!disallowRemoveButton && JPOSScrollChangeAtCursor != nullptr && JPOSScrollChangeAtCursor->BeatTime == cursorBeat)
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveJPOSScroll>(&course, &course.JPOSScrollChanges, cursorBeat);
-					}
-					else
-					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-							insertOrUpdateCursorJPOSScrollChange(
-								JPOSScrollMoveAtCursor,
-								JPOSScrollDurationAtCursor);
-					}
-					Gui::EndDisabled();
-
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::JPOSScroll)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::JPOSScroll>(context);
-					Gui::EndDisabled();
-
-					Gui::PopID();
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, moveAtCursor, durationAtCursor);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
 
-				const auto [SuddenChangeAtCursor, SuddenChangeAtCursorOrDefault] = LastEventAtAndDefault<GenericList::Sudden>(course, cursorBeat);
-				const Time SuddenAppearanceOffsetAtCursor = SuddenChangeAtCursorOrDefault.AppearanceOffset;
-				const Time SuddenMovementOffsetAtCursor = SuddenChangeAtCursorOrDefault.MovementOffset;
-				const b8 SuddenHideRollAtCursor = SuddenChangeAtCursorOrDefault.HideRoll;
-				auto insertOrUpdateCursorSudden = [&](Time newAppearanceOffset, Time newMovementOffset, b8 newHideRoll)
+				helpers.WithID<GenericList::Sudden>([&](auto List)
 				{
-					if (SuddenChangeAtCursor == nullptr || SuddenChangeAtCursor->BeatTime != cursorBeat)
-						context.Undo.Execute<Commands::AddSudden>(&course, &course.SuddenChanges, SuddenChange{ cursorBeat, newAppearanceOffset, newMovementOffset, newHideRoll });
-					else
-						context.Undo.Execute<Commands::UpdateSudden>(&course, &course.SuddenChanges, SuddenChange{ cursorBeat, newAppearanceOffset, newMovementOffset, newHideRoll });
-				};
+					const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+					const Time appearanceOffsetAtCursor = atCursorOrDefault.AppearanceOffset;
+					const Time movementOffsetAtCursor = atCursorOrDefault.MovementOffset;
+					const b8 hideRollAtCursor = atCursorOrDefault.HideRoll;
 
-				Gui::Property::Property([&]
-				{
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-					Gui::SetNextItemWidth(-1.0f);
-					if (f32 v = SuddenAppearanceOffsetAtCursor.ToSec_F32(); GuiDragLabel(UI_Str("EVENT_SUDDEN"), &v, 0.005f, ImGuiSliderFlags_None))
-						insertOrUpdateCursorSudden(Time::FromSec(v), SuddenMovementOffsetAtCursor, SuddenHideRollAtCursor);
-					Gui::EndDisabled();
-				});
-				Gui::Property::Value([&]
-				{
-					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
-
-					Gui::BeginDisabled(disableEditingAtPlayCursor);
-
-					Gui::SetNextItemWidth(getInsertButtonWidth(2));
-					if (Time v = SuddenAppearanceOffsetAtCursor; Gui::SpinDouble("##SuddenAppearanceOffsetAtCursor", &v.Seconds, .1, .5, "%gs (show)"))
-						insertOrUpdateCursorSudden(v, SuddenMovementOffsetAtCursor, SuddenHideRollAtCursor);
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					if (Gui::Button(u8"∞##SuddenAppearanceOffsetAtCursorInfinity", { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						insertOrUpdateCursorSudden(Time::FromSec(std::numeric_limits<f64>::infinity()), SuddenMovementOffsetAtCursor, SuddenHideRollAtCursor);
-
-					Gui::PushID(&course.SuddenChanges);
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!hasRangeSelection);
-					if (SpriteButton((UI_Str("ACT_EVENT_SET_FROM_RANGE_SELECTION") + std::string("##SuddenAppearanceOffsetSetFromRange")).c_str(),
-						context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() })
-						) {
-						insertOrUpdateCursorSudden(context.GetRangeSelectionDuration(), SuddenMovementOffsetAtCursor, SuddenHideRollAtCursor);
-					}
-					Gui::EndDisabled();
-					Gui::PopID();
-
-					Gui::SetNextItemWidth(getInsertButtonWidth(2));
-					if (Time v = SuddenMovementOffsetAtCursor; Gui::SpinDouble("##SuddenMovementOffsetAtCursor", &v.Seconds, .1, .5, "%gs (move)"))
-						insertOrUpdateCursorSudden(SuddenAppearanceOffsetAtCursor, v, SuddenHideRollAtCursor);
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					if (Gui::Button(u8"∞##SuddenMovementOffsetAtCursorInfinity", { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						insertOrUpdateCursorSudden(SuddenAppearanceOffsetAtCursor, Time::FromSec(std::numeric_limits<f64>::infinity()), SuddenHideRollAtCursor);
-
-					Gui::PushID(&course.SuddenChanges);
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!hasRangeSelection);
-					if (SpriteButton((UI_Str("ACT_EVENT_SET_FROM_RANGE_SELECTION") + std::string("##SuddenMovementOffsetSetFromRange")).c_str(),
-						context, SprID::Timeline_Icon_SetFromRangeSelection, { Gui::GetFrameHeight(), Gui::GetFrameHeight() })
-						) {
-						insertOrUpdateCursorSudden(SuddenAppearanceOffsetAtCursor, context.GetRangeSelectionDuration(), SuddenHideRollAtCursor);
-					}
-					Gui::EndDisabled();
-					Gui::PopID();
-
-					if (b8 v = SuddenHideRollAtCursor; Gui::Checkbox(UI_Str("EVENT_SUDDEN_HIDE_ROLL"), &v))
-						insertOrUpdateCursorSudden(SuddenAppearanceOffsetAtCursor, SuddenMovementOffsetAtCursor, v);
-					Gui::SetItemTooltip(UI_Str("EVENT_PROP_SUDDEN_HIDE_ROLL_TOOLTIPS"));
-
-					Gui::PushID(&course.SuddenChanges);
-					if (!disallowRemoveButton && SuddenChangeAtCursor != nullptr && SuddenChangeAtCursor->BeatTime == cursorBeat)
+					Gui::Property::Property([&]
 					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
-							context.Undo.Execute<Commands::RemoveSudden>(&course, &course.SuddenChanges, cursorBeat);
-					}
-					else
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
+						Gui::SetNextItemWidth(-1.0f);
+						if (f32 v = appearanceOffsetAtCursor.ToSec_F32(); GuiDragLabel(UI_Str("EVENT_SUDDEN"), &v, 0.005f, ImGuiSliderFlags_None))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, Time::FromSec(v), movementOffsetAtCursor, hideRollAtCursor);
+						Gui::EndDisabled();
+					});
+					Gui::Property::Value([&]
 					{
-						if (Gui::Button(UI_WindowName("ACT_EVENT_ADD"), { getInsertButtonWidth(), 0.0f }))
-							insertOrUpdateCursorSudden(SuddenAppearanceOffsetAtCursor, SuddenMovementOffsetAtCursor, SuddenHideRollAtCursor);
-					}
-					Gui::EndDisabled();
+						Gui::BeginDisabled(helpers.disableEditingAtPlayCursor);
 
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::Sudden)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::Sudden>(context);
-					Gui::EndDisabled();
+						Gui::SetNextItemWidth(getInsertButtonWidth(2));
+						if (Time v = appearanceOffsetAtCursor; Gui::SpinDouble("##SuddenAppearanceOffsetAtCursor", &v.Seconds, .1, .5, "%gs (show)"))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, v, movementOffsetAtCursor, hideRollAtCursor);
+						Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
+						if (Gui::Button(u8"∞##SuddenAppearanceOffsetAtCursorInfinity", { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, Time::FromSec(std::numeric_limits<f64>::infinity()), movementOffsetAtCursor, hideRollAtCursor);
 
-					Gui::PopID();
+						helpers.PlaceSetFromRangeButtonWithKey<List>(atCursor, (UI_Str("ACT_EVENT_SET_FROM_RANGE_SELECTION") + std::string("##SuddenAppearanceOffsetSetFromRange")).c_str(),
+							[&] { return std::forward_as_tuple(context.GetRangeSelectionDuration(), movementOffsetAtCursor, hideRollAtCursor); });
+
+						Gui::SetNextItemWidth(getInsertButtonWidth(2));
+						if (Time v = movementOffsetAtCursor; Gui::SpinDouble("##SuddenMovementOffsetAtCursor", &v.Seconds, .1, .5, "%gs (move)"))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, appearanceOffsetAtCursor, v, hideRollAtCursor);
+						Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
+						if (Gui::Button(u8"∞##SuddenMovementOffsetAtCursorInfinity", { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, appearanceOffsetAtCursor, Time::FromSec(std::numeric_limits<f64>::infinity()), hideRollAtCursor);
+
+						helpers.PlaceSetFromRangeButtonWithKey<List>(atCursor, (UI_Str("ACT_EVENT_SET_FROM_RANGE_SELECTION") + std::string("##SuddenMovementOffsetSetFromRange")).c_str(),
+							[&] { return std::forward_as_tuple(appearanceOffsetAtCursor, context.GetRangeSelectionDuration(), hideRollAtCursor); });
+
+						if (b8 v = hideRollAtCursor; Gui::Checkbox(UI_Str("EVENT_SUDDEN_HIDE_ROLL"), &v))
+							helpers.InsertOrUpdateAtCursor<List>(atCursor, appearanceOffsetAtCursor, movementOffsetAtCursor, v);
+						Gui::SetItemTooltip(UI_Str("EVENT_PROP_SUDDEN_HIDE_ROLL_TOOLTIPS"));
+
+						helpers.PlaceRemoveOrAddButton<List>(atCursor, appearanceOffsetAtCursor, movementOffsetAtCursor, hideRollAtCursor);
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
+					});
 				});
 
 				Gui::Property::PropertyTextValueFunc(UI_Str("EVENT_GO_GO_TIME"), [&]
 				{
-					const GoGoRange* gogoRangeAtCursor = course.GoGoRanges.TryFindOverlappingBeat(cursorBeat, cursorBeat, false, true, true);
-					const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
-
-					Gui::PushID(&course.GoGoRanges);
-					Gui::BeginDisabled(!hasRangeSelection);
-					if (Gui::Button(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), { getInsertButtonWidth(), 0.0f }))
+					helpers.WithID<GenericList::GoGoRanges>([&](auto List)
 					{
-						const Beat rangeSelectionMin = context.RangeSelection.GetMin();
-						const Beat rangeSelectionMax = context.RangeSelection.GetMax();
-						auto gogoIntersectsSelection = [&](const GoGoRange& gogo) { return (gogo.GetStart() < rangeSelectionMax) && (gogo.GetEnd() > rangeSelectionMin); };
+						const GoGoRange* atCursor = course.GoGoRanges.TryFindOverlappingBeat(helpers.cursorBeat, helpers.cursorBeat, false, true, true);
 
-						// TODO: Try to shorten/move intersecting gogo ranges instead of removing them outright
-						SortedGoGoRangesList newGoGoRanges = course.GoGoRanges;
-						erase_remove_if(newGoGoRanges.Sorted, gogoIntersectsSelection);
-						newGoGoRanges.InsertOrUpdate(GoGoRange { rangeSelectionMin, (rangeSelectionMax - rangeSelectionMin) });
+						Gui::BeginDisabled(!helpers.hasRangeSelection);
+						if (Gui::Button(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), { getInsertButtonWidth(), 0.0f }))
+						{
+							const Beat rangeSelectionMin = context.RangeSelection.GetMin();
+							const Beat rangeSelectionMax = context.RangeSelection.GetMax();
+							auto gogoIntersectsSelection = [&](const GoGoRange& gogo) { return (gogo.GetStart() < rangeSelectionMax) && (gogo.GetEnd() > rangeSelectionMin); };
 
-						context.Undo.Execute<Commands::AddGoGoRange>(&course, &course.GoGoRanges, std::move(newGoGoRanges));
-					}
-					Gui::EndDisabled();
+							// TODO: Try to shorten/move intersecting gogo ranges instead of removing them outright
+							SortedGoGoRangesList newGoGoRanges = course.GoGoRanges;
+							erase_remove_if(newGoGoRanges.Sorted, gogoIntersectsSelection);
+							newGoGoRanges.InsertOrUpdate(GoGoRange{ rangeSelectionMin, (rangeSelectionMax - rangeSelectionMin) });
 
-					Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-					Gui::BeginDisabled(!isAnyItemNotInListSelected[EnumToIndex(GenericList::GoGoRanges)]);
-					if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-						timeline.ExecuteConvertSelectionToEvents<GenericList::GoGoRanges>(context);
-					Gui::EndDisabled();
+							context.Undo.Execute<Commands::ReplaceAllGoGoRanges>(&course, &course.GoGoRanges, std::move(newGoGoRanges));
+						}
+						Gui::EndDisabled();
+						helpers.PlaceInsertAtSelectionButton<List>();
 
-					Gui::BeginDisabled(gogoRangeAtCursor == nullptr);
-					if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), vec2(-1.0f, 0.0f)))
-					{
-						if (gogoRangeAtCursor != nullptr)
-							context.Undo.Execute<Commands::RemoveGoGoRange>(&course, &course.GoGoRanges, gogoRangeAtCursor->BeatTime);
-					}
-					Gui::EndDisabled();
-
-					Gui::PopID();
+						Gui::BeginDisabled(atCursor == nullptr);
+						if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), vec2(-1.0f, 0.0f)))
+							helpers.RemoveAtCursor<List>(atCursor);
+						Gui::EndDisabled();
+					});
 				});
 
 				Gui::Property::EndTable();
@@ -3333,7 +3242,7 @@ namespace PeepoDrumKit
 		});
 	};
 
-	void ChartLyricsWindow::DrawGui(ChartContext& context, ChartTimeline& timeline)
+	void ChartLyricsWindow::DrawGui(ChartContext& context, ChartTimeline& timeline, ChartEventWidgetHelpers& pHelpers)
 	{
 		Gui::UpdateSmoothScrollWindow();
 
@@ -3370,79 +3279,59 @@ namespace PeepoDrumKit
 
 		if (Gui::CollapsingHeader(UI_Str("DETAILS_LYRICS_EDIT_LINE"), ImGuiTreeNodeFlags_DefaultOpen))
 		{
-			b8 isAnyItemOtherThanLyricsSelected = false;
-			ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it)
-			{
-				if (it.List != GenericList::Lyrics) isAnyItemOtherThanLyricsSelected = true;
-			});
+			auto& helpers = *pHelpers.GetImpl(context, timeline, course);
 
 			const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
-			const LyricChange* lyricChangeAtCursor = LastEventAt<GenericList::Lyrics>(course, cursorBeat);
-			Gui::BeginDisabled(cursorBeat < Beat::Zero());
 
-			static constexpr auto guiDoubleButton = [](cstr labelA, cstr labelB) -> i32
+			helpers.WithID<GenericList::Lyrics>([&](auto List)
 			{
-				return Gui::SameLineMultiWidget(2, [&](const Gui::MultiWidgetIt& i) { return Gui::Button((i.Index == 0) ? labelA : labelB, { Gui::CalcItemWidth(), 0.0f }); }).ChangedIndex;
-			};
+				const auto [atCursor, atCursorOrDefault] = helpers.EventAtCursor<List>();
+				Gui::BeginDisabled(cursorBeat < Beat::Zero());
 
-			if (!IsLyricInputActiveThisFrame)
-			{
-				// TODO: Handle inside the tja format code instead (?)
-				LyricInputBuffer.clear();
-				if (lyricChangeAtCursor != nullptr)
-					ResolveEscapeSequences(lyricChangeAtCursor->Lyric, LyricInputBuffer, EscapeSequenceFlags::NewLines);
-			}
-
-			const f32 textInputHeight = ClampBot(Gui::GetContentRegionAvail().y - Gui::GetFrameHeightWithSpacing(), Gui::GetFrameHeightWithSpacing());
-			Gui::SetNextItemWidth(-1.0f);
-			if (Gui::InputTextMultilineWithHint("##LyricAtCursor", "n/a", &LyricInputBuffer, { -1.0f, textInputHeight }, ImGuiInputTextFlags_AutoSelectAll))
-			{
-				std::string newLyricLine;
-				ConvertToEscapeSequences(LyricInputBuffer, newLyricLine, EscapeSequenceFlags::NewLines);
-
-				if (lyricChangeAtCursor == nullptr || lyricChangeAtCursor->BeatTime != cursorBeat)
-					context.Undo.Execute<Commands::AddLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, std::move(newLyricLine) });
-				else
-					context.Undo.Execute<Commands::UpdateLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, std::move(newLyricLine) });
-			}
-
-			// HACK: Workaround for ImGuiInputTextFlags_AutoSelectAll being ignored for multiline text inputs
-			if (auto* inputTextState = Gui::IsItemActivated() ? Gui::GetInputTextState(Gui::GetActiveID()) : nullptr; inputTextState != nullptr)
-				inputTextState->SelectAll();
-
-			IsLyricInputActiveLastFrame = IsLyricInputActiveThisFrame;
-			IsLyricInputActiveThisFrame = Gui::IsItemActive();
-
-			if (IsLyricInputActiveThisFrame) context.Undo.ResetMergeTimeThresholdStopwatch();
-			if (!IsLyricInputActiveThisFrame && IsLyricInputActiveLastFrame) context.Undo.DisallowMergeForLastCommand();
-
-			Gui::PushID(&course.Lyrics);
-			Gui::SetNextItemWidth(getInsertButtonWidth());
-			if (i32 clicked = guiDoubleButton(UI_Str("ACT_EVENT_CLEAR"), UI_Str("ACT_EVENT_REMOVE")); clicked > -1)
-			{
-				if (clicked == 0)
+				static constexpr auto guiDoubleButton = [](cstr labelA, cstr labelB) -> i32
 				{
-					if (lyricChangeAtCursor == nullptr || lyricChangeAtCursor->BeatTime != cursorBeat)
-						context.Undo.Execute<Commands::AddLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, "" });
-					else
-						context.Undo.Execute<Commands::UpdateLyricChange>(&course, &course.Lyrics, LyricChange { cursorBeat, "" });
-				}
-				else if (clicked == 1)
+					return Gui::SameLineMultiWidget(2, [&](const Gui::MultiWidgetIt& i) { return Gui::Button((i.Index == 0) ? labelA : labelB, { Gui::CalcItemWidth(), 0.0f }); }).ChangedIndex;
+				};
+
+				if (!IsLyricInputActiveThisFrame)
 				{
-					if (lyricChangeAtCursor != nullptr && lyricChangeAtCursor->BeatTime == cursorBeat)
-						context.Undo.Execute<Commands::RemoveLyricChange>(&course, &course.Lyrics, cursorBeat);
+					// TODO: Handle inside the tja format code instead (?)
+					LyricInputBuffer.clear();
+					if (atCursor != nullptr)
+						ResolveEscapeSequences(atCursor->Lyric, LyricInputBuffer, EscapeSequenceFlags::NewLines);
 				}
-			}
-			Gui::EndDisabled();
 
-			Gui::SetNextItemWidth(-1.0f);
-			Gui::SameLine(0, Gui::GetStyle().ItemInnerSpacing.x);
-			Gui::BeginDisabled(!isAnyItemOtherThanLyricsSelected);
-			if (SpriteButton(UI_WindowName("ACT_EVENT_INSERT_AT_SELECTED_ITEMS"), context, SprID::Timeline_Icon_InsertAtSelectedItems, { Gui::GetFrameHeight(), Gui::GetFrameHeight() }))
-				timeline.ExecuteConvertSelectionToEvents<GenericList::Lyrics>(context);
-			Gui::EndDisabled();
+				const f32 textInputHeight = ClampBot(Gui::GetContentRegionAvail().y - Gui::GetFrameHeightWithSpacing(), Gui::GetFrameHeightWithSpacing());
+				Gui::SetNextItemWidth(-1.0f);
+				if (Gui::InputTextMultilineWithHint("##LyricAtCursor", "n/a", &LyricInputBuffer, { -1.0f, textInputHeight }, ImGuiInputTextFlags_AutoSelectAll))
+				{
+					std::string newLyricLine;
+					ConvertToEscapeSequences(LyricInputBuffer, newLyricLine, EscapeSequenceFlags::NewLines);
+					helpers.InsertOrUpdateAtCursor<List>(atCursor, std::move(newLyricLine));
+				}
 
-			Gui::PopID();
+				// HACK: Workaround for ImGuiInputTextFlags_AutoSelectAll being ignored for multiline text inputs
+				if (auto* inputTextState = Gui::IsItemActivated() ? Gui::GetInputTextState(Gui::GetActiveID()) : nullptr; inputTextState != nullptr)
+					inputTextState->SelectAll();
+
+				IsLyricInputActiveLastFrame = IsLyricInputActiveThisFrame;
+				IsLyricInputActiveThisFrame = Gui::IsItemActive();
+
+				if (IsLyricInputActiveThisFrame) context.Undo.ResetMergeTimeThresholdStopwatch();
+				if (!IsLyricInputActiveThisFrame && IsLyricInputActiveLastFrame) context.Undo.DisallowMergeForLastCommand();
+
+				Gui::SetNextItemWidth(getInsertButtonWidth());
+				if (i32 clicked = guiDoubleButton(UI_Str("ACT_EVENT_CLEAR"), UI_Str("ACT_EVENT_REMOVE")); clicked >= 0)
+				{
+					if (clicked == 0)
+						helpers.InsertOrUpdateAtCursor<List>(atCursor, "");
+					else if (clicked == 1)
+						helpers.RemoveAtCursor<List>(atCursor);
+				}
+				Gui::EndDisabled();
+
+				helpers.PlaceInsertAtSelectionButton<List>();
+			});
 		}
 	}
 }
