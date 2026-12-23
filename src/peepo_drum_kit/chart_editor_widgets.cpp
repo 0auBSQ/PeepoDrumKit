@@ -518,6 +518,7 @@ namespace PeepoDrumKit
 					Gui::PopFont();
 
 					Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Small));
+					Gui::TextUnformatted(u8"- Hold down Alt to show/edit off-grid event values (between last grid and timeline cursor) in Chart Lyrics/Events.");
 					Gui::TextUnformatted(u8"- Hide the Expert & Master Notes rows until implemented in the future.");
 					Gui::TextUnformatted(u8"- Add per-item grid lines");
 					Gui::TextUnformatted(u8"- Make each bar/beat and snap grid line colored individually by its beat position");
@@ -1004,6 +1005,7 @@ namespace PeepoDrumKit
 					row([] { Gui::Text("Start / end range-selection"); }, [] { Gui::Text(ToShortcutString(*Settings.Input.Timeline_StartEndRangeSelection).Data); });
 					row([] { Gui::Text("Grid division"); }, [] { Gui::Text("Mouse [X1/X2] / [%s/%s]", ToShortcutString(*Settings.Input.Timeline_IncreaseGridDivision).Data, ToShortcutString(*Settings.Input.Timeline_DecreaseGridDivision).Data); });
 					row([] { Gui::Text("Step cursor"); }, [] { Gui::Text("%s / %s", ToShortcutString(*Settings.Input.Timeline_StepCursorLeft).Data, ToShortcutString(*Settings.Input.Timeline_StepCursorRight).Data); });
+					row([] { Gui::Text("Show/edit off-grid event values"); }, [] { Gui::Text("Hold down Alt"); });
 					rowSeparator();
 					row([] { Gui::Text("Move selected items"); }, [] { Gui::Text("Mouse Left (Hover)"); });
 					row([] { Gui::Text("Cut selected items"); }, [] { Gui::Text(ToShortcutString(*Settings.Input.Timeline_Cut).Data); });
@@ -2649,11 +2651,18 @@ namespace PeepoDrumKit
 
 		// Helper values (automatically calculated on initialization)
 
-		const Beat cursorBeat = FloorBeatToGrid(context.GetCursorBeat(), GetGridBeatSnap(timeline.CurrentGridBarDivision));
+		const Beat cursorBeat = context.GetCursorBeat();
+		const Beat cursorBeatToEditMin = FloorBeatToGrid(cursorBeat, GetGridBeatSnap(timeline.CurrentGridBarDivision));
+		const Beat cursorBeatToEditMax = GetCursorBeatToUpdate();
+
+		Beat GetCursorBeatToUpdate() const
+		{
+			return (Gui::GetIO().KeyAlt) ? cursorBeat : cursorBeatToEditMin;
+		}
 
 		// NOTE: Specifically to prevent ugly "flashing" between add/remove labels during playback
-		const b8 disallowRemoveButton = (cursorBeat < Beat::Zero()) || context.GetIsPlayback();
-		const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeat < Beat::Zero());
+		const b8 disallowRemoveButton = (cursorBeatToEditMax < Beat::Zero()) || context.GetIsPlayback();
+		const b8 disableEditingAtPlayCursor = disableWidgetsBeacuseOfSelection || (cursorBeatToEditMax < Beat::Zero());
 
 		const b8 hasRangeSelection = context.RangeSelection.IsActiveAndHasEnd();
 		
@@ -2697,13 +2706,13 @@ namespace PeepoDrumKit
 		}
 
 		template <GenericList List>
-		constexpr auto EventAtCursor() const { return LastEventAtAndDefault<List>(course, cursorBeat); }
+		constexpr auto EventAtCursor() const { return LastEventAtAndDefault<List>(course, cursorBeatToEditMax); }
 
 		template <GenericList List, typename TEvent = GenericListItemType<List>, typename... TArgs>
 		void InsertOrUpdateAtCursor(const TEvent* eventAtCursor, TArgs&&... newArgs)
 		{
-			if (eventAtCursor == nullptr || GetBeat(*eventAtCursor) < cursorBeat)
-				context.Undo.Execute<Commands::AddSingleChartEvent<TEvent>>(&course, &Commands::GetChartCourseUndoList<List>(course), TEvent{ cursorBeat, std::forward<TArgs>(newArgs)... });
+			if (eventAtCursor == nullptr || GetBeat(*eventAtCursor) < cursorBeatToEditMin)
+				context.Undo.Execute<Commands::AddSingleChartEvent<TEvent>>(&course, &Commands::GetChartCourseUndoList<List>(course), TEvent{ cursorBeatToEditMin, std::forward<TArgs>(newArgs)... });
 			else
 				context.Undo.Execute<Commands::UpdateSingleChartEvent<TEvent>>(&course, &Commands::GetChartCourseUndoList<List>(course), TEvent{ GetBeat(*eventAtCursor), std::forward<TArgs>(newArgs)... });
 		}
@@ -2731,7 +2740,7 @@ namespace PeepoDrumKit
 		void PlaceRemoveOrAddButton(const TEvent* eventAtCursor, TArgs&&... newArgs)
 		{
 			Gui::BeginDisabled(disableEditingAtPlayCursor);
-			if (!disallowRemoveButton && eventAtCursor != nullptr && GetBeat(*eventAtCursor) >= cursorBeat)
+			if (!disallowRemoveButton && eventAtCursor != nullptr && GetBeat(*eventAtCursor) >= cursorBeatToEditMin)
 			{
 				if (Gui::Button(UI_WindowName("ACT_EVENT_REMOVE"), { getInsertButtonWidth(), 0.0f }))
 					RemoveAtCursor<List>(eventAtCursor);
@@ -3170,7 +3179,7 @@ namespace PeepoDrumKit
 				{
 					helpers.WithID<GenericList::GoGoRanges>([&](auto List)
 					{
-						const GoGoRange* atCursor = course.GoGoRanges.TryFindOverlappingBeat(helpers.cursorBeat, helpers.cursorBeat, false, true, true);
+						const GoGoRange* atCursor = course.GoGoRanges.TryFindOverlappingBeat(helpers.cursorBeatToEditMax, helpers.cursorBeatToEditMax, false, true, true);
 
 						Gui::BeginDisabled(!helpers.hasRangeSelection);
 						if (Gui::Button(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), { getInsertButtonWidth(), 0.0f }))
