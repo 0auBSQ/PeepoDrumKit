@@ -236,7 +236,7 @@ namespace PeepoDrumKit
 	}
 
 	template <>
-	struct EnumCountMemberHelper<ImGuiDataType_> : std::integral_constant<ImGuiDataType_, ImGuiDataType_COUNT> {};
+	struct EnumCountMemberHelper<ImGuiDataType_> : constant_wrapper_ints<ImGuiDataType_COUNT> {};
 	template <typename T>
 	constexpr auto TypeToImGuiDataType = TypeToEnum<ImGuiDataTypeToType, T, ImGuiDataType_>;
 

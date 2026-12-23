@@ -127,16 +127,23 @@ enum class ControlFlow : u8 { Fallthrough, Continue, Break };
 template <typename T, T Value>
 using void_v = void;
 
+
+// NOTE: same as C++26 std::constant_wrapper & std::cw, but only for integral types (including enums)
+template <auto Value>
+struct constant_wrapper_ints : std::integral_constant<decltype(Value), Value> {};
+template <auto Value>
+constexpr auto cw_ints = constant_wrapper_ints<Value>{};
+
 // NOTE: Assumes the enum class EnumType { ..., Count }; convention to be used everywhere
 template <typename EnumType, typename = void>
 struct EnumCountMemberHelper {};
 template <typename EnumType>
-struct EnumCountMemberHelper<EnumType, void_v<EnumType, EnumType::Count>> : std::integral_constant<EnumType, EnumType::Count> {};
+struct EnumCountMemberHelper<EnumType, void_v<EnumType, EnumType::Count>> : constant_wrapper_ints<EnumType::Count> {};
 template <typename EnumType>
-struct EnumCountMemberHelper<EnumType, void_v<EnumType, EnumType::COUNT>> : std::integral_constant<EnumType, EnumType::COUNT> {};
+struct EnumCountMemberHelper<EnumType, void_v<EnumType, EnumType::COUNT>> : constant_wrapper_ints<EnumType::COUNT> {};
 // If nether matches, define like follow:
 // template <>
-// struct EnumCountMemberHelper<EnumType> : std::integral_constant<EnumType, EnumType_COUNT> {};
+// struct EnumCountMemberHelper<EnumType> : std::constant_wrapper_ints<EnumType_COUNT> {};
 
 template <typename EnumType>
 constexpr EnumType EnumCountMember = EnumCountMemberHelper<EnumType>::value;

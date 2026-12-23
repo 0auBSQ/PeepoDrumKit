@@ -144,7 +144,7 @@ namespace PeepoDrumKit
 	}
 
 	template <TimelineRowType RowType>
-	using TimelineRowToGenericList_t = std::integral_constant<GenericList, TimelineRowToGenericList(RowType)>;
+	using TimelineRowToGenericList_t = constant_wrapper_ints<TimelineRowToGenericList(RowType)>;
 
 	constexpr TimelineRowType GenericListToTimelineRow(GenericList list)
 	{

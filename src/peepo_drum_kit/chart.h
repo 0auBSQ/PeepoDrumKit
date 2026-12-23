@@ -802,7 +802,7 @@ namespace PeepoDrumKit
 	// types with all members available
 
 	template <GenericMember Member>
-	constexpr __forceinline std::integral_constant<GenericMember, Member> get(GetTagAsConstexpr_T) { return {}; }
+	constexpr __forceinline constant_wrapper_ints<Member> get(GetTagAsConstexpr_T) { return {}; }
 
 	template <GenericMember Member, typename GenericMemberUnionT, expect_type_t<GenericMemberUnionT, GenericMemberUnion> = true>
 	constexpr decltype(auto) get(GenericMemberUnionT&& values)
@@ -1256,7 +1256,7 @@ namespace PeepoDrumKit
 	/// tuple-like GenericList access definition
 
 	template <GenericList List>
-	constexpr __forceinline std::integral_constant<GenericList, List> get(GetTagAsConstexpr_T) { return {}; }
+	constexpr __forceinline constant_wrapper_ints<List> get(GetTagAsConstexpr_T) { return {}; }
 
 	// member accessing in decltype(), enclose by () for returning a reference
 	template <GenericList List, typename ChartCourseT, expect_type_t<ChartCourseT, ChartCourse> = true>
