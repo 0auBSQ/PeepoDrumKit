@@ -432,8 +432,9 @@ namespace PeepoDrumKit
 		i32 BarIndex;
 	};
 
+	// perBarFunc: Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next bar
 	template <typename Func>
-	static void ForEachBarOnNoteLane(const ChartCourse& course, BranchType branch, CourseBeatRange range, std::function<vec2(Complex)> scrollPosToView, Func perBarFunc)
+	static ControlFlow ForEachBarOnNoteLane(const ChartCourse& course, BranchType branch, CourseBeatRange range, std::function<vec2(Complex)> scrollPosToView, Func perBarFunc)
 	{
 		BeatSortedForwardIterator<TempoChange> tempoChangeIt {};
 		BeatSortedForwardIterator<ScrollChange> scrollChangeIt {};
@@ -442,28 +443,31 @@ namespace PeepoDrumKit
 		BeatSortedForwardIterator<JPOSScrollChange> JPOSscrollChangeIt {};
 		BeatSortedForwardIterator<HiSpeedChange> hiSpeedChangeIt{};
 
-		course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
+		return course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
 			if (!range.Contains(it.Beat))
-				return ControlFlow::Break;
+				return ControlFlow::Return;
 
 			if (!it.IsBar)
-				return ControlFlow::Continue;
+				return ControlFlow::ContinueFromNext;
 
 			if (!VisibleOrDefault(barLineChangeIt.Next(course.BarLineChanges, it.Beat)))
-				return ControlFlow::Continue;
+				return ControlFlow::ContinueFromNext;
 
 			const Time time = course.TempoMap.BeatToTime(it.Beat);
 			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed, it.Beat));
 			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges, it.Beat));
 			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes, it.Beat));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
-			perBarFunc(ForEachBarLaneData { it.Beat, time,
+
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perBarFunc, ForEachBarLaneData { it.Beat, time,
 				TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo, it.Beat)),
 				hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollType,
 				it.BarIndex });
+			if (flow != ControlFlow::Fallthrough)
+				return flow;
 
-			return ControlFlow::Continue;
+			return ControlFlow::ContinueFromNext;
 		});
 	}
 
@@ -474,7 +478,7 @@ namespace PeepoDrumKit
 	};
 
 	template <typename Func>
-	static void ForEachNoteOnNoteLane(ChartCourse& course, BranchType branch, b8 rollStretch, std::function<vec2(Complex)> scrollPosToView, Func perNoteFunc)
+	static ControlFlow ForEachNoteOnNoteLane(ChartCourse& course, BranchType branch, b8 rollStretch, std::function<vec2(Complex)> scrollPosToView, Func perNoteFunc)
 	{
 		BeatSortedForwardIterator<TempoChange> tempoChangeIt {};
 		BeatSortedForwardIterator<HiSpeedChange> hiSpeedChangeIt{};
@@ -502,7 +506,7 @@ namespace PeepoDrumKit
 			const auto sudden = SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges, beat));
 			const auto suddenTail = !rollStretch ? sudden : SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges, beatTail));
 
-			perNoteFunc(ForEachNoteLaneData {
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perNoteFunc, ForEachNoteLaneData {
 				{
 					beat, head, tempo,
 					hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollType,
@@ -515,6 +519,8 @@ namespace PeepoDrumKit
 					suddenTail,
 				},
 			});
+			if (flow >= ControlFlow::Break)
+				return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 		}
 	}
 

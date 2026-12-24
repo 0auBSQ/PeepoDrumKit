@@ -349,24 +349,25 @@ namespace PeepoDrumKit
 			struct KeyValueIt { std::string_view Line, Key, Value, ValueUntrimmed; };
 
 			inline void Error(cstr errorMessage) { Result.HasError = true; Result.ErrorLineIndex = LineIndex; Result.ErrorMessage = errorMessage; }
-			inline void Error_InvalidInt() { Error("Invalid int"); }
-			inline void Error_InvalidFloat() { Error("Invalid float"); }
-			inline void Error_InvalidRect() { Error("Invalid rect"); }
-			inline void Error_InvalidBool() { Error("Invalid bool"); }
+			inline void Error_InvalidInt() { return Error("Invalid int"); }
+			inline void Error_InvalidFloat() { return Error("Invalid float"); }
+			inline void Error_InvalidRect() { return Error("Invalid rect"); }
+			inline void Error_InvalidBool() { return Error("Invalid bool"); }
 
 
+			// Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next line
 			template <typename SectionFunc, typename KeyValueFunc>
-			inline void ForEachIniKeyValueLine(std::string_view fileContent, SectionFunc sectionFunc, KeyValueFunc keyValueFunc)
+			inline ControlFlow ForEachIniKeyValueLine(std::string_view fileContent, SectionFunc sectionFunc, KeyValueFunc keyValueFunc)
 			{
-				ASCII::ForEachLineInMultiLineString(fileContent, false, [&](std::string_view line)
+				return ASCII::ForEachLineInMultiLineString(fileContent, false, [&](std::string_view line)
 					{
 						defer{ LineIndex++; };
 						if (Result.HasError)
-							return;
+							return ControlFlow::Return;
 
 						line = ASCII::TrimLeft(line);
 						if (ASCII::IsAllWhitespace(line) || line[0] == ';' || line[0] == '#')
-							return;
+							return ControlFlow::Fallthrough;
 
 						const size_t commentIndex = line.find_first_of(';');
 						if (commentIndex != std::string_view::npos)
@@ -377,21 +378,23 @@ namespace PeepoDrumKit
 							line = ASCII::TrimRight(line);
 							const size_t closingIndex = line.find_first_of(']');
 							if (closingIndex == std::string_view::npos)
-								return Error("Missing closing ']' for section");
+								return Error("Missing closing ']' for section"), ControlFlow::Return;
 
 							if (closingIndex != line.size() - 1)
-								return Error("Unexpected trailing data");
+								return Error("Unexpected trailing data"), ControlFlow::Return;
 
 							const std::string_view section = ASCII::Trim(line.substr(sizeof('['), line.size() - (sizeof('[') + sizeof(']'))));
 
 							CurrentSection = section;
-							sectionFunc(SectionIt{ line, section });
+							auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(sectionFunc, SectionIt{ line, section });
+							if (flow >= ControlFlow::Break)
+								return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Break;
 						}
 						else
 						{
 							const size_t separatorIndex = line.find_first_of('=');
 							if (separatorIndex == std::string_view::npos)
-								return Error("Missing '=' separator");
+								return Error("Missing '=' separator"), ControlFlow::Return;
 
 							const std::string_view keyUntrimmed = line.substr(0, separatorIndex);
 							const std::string_view key = ASCII::TrimRight(keyUntrimmed);
@@ -401,10 +404,13 @@ namespace PeepoDrumKit
 							const std::string_view value = ASCII::Trim(valueUntrimmed);
 
 							if (key.empty())
-								return Error("Empty key");
+								return Error("Empty key"), ControlFlow::Return;
 
-							keyValueFunc(KeyValueIt{ line, key, value, valueUntrimmed });
+							auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(keyValueFunc, KeyValueIt{ line, key, value, valueUntrimmed });
+							if (flow >= ControlFlow::Break)
+								return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Break;
 						}
+						return ControlFlow::Fallthrough;
 					});
 			}
 		};

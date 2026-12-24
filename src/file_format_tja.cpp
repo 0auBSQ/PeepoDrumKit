@@ -314,7 +314,10 @@ namespace TJA
 			{
 				i32 v = 0;
 				allSuccessful &= ASCII::TryParse(ASCII::Trim(valueString), v);
+				if (!allSuccessful)
+					return ControlFlow::Return;
 				tmp.push_back(v);
+				return ControlFlow::Fallthrough;
 			});
 			if (allSuccessful)
 				*out = std::move(tmp);
@@ -910,6 +913,7 @@ namespace TJA
 						i32 valueIndex = 0;
 						ASCII::ForEachInCommaSeparatedList(in, [&](std::string_view value)
 						{
+							defer { ++valueIndex; };
 							value = ASCII::Trim(value);
 							if (valueIndex == 0) {
 								if (!tryParseBranchCondition(value, &param.Condition))
@@ -922,8 +926,9 @@ namespace TJA
 									outErrors.Push(lineIndex, "Invalid branch requirement '%.*s'", FmtStrViewArgs(value));
 							} else {
 								outErrors.Push(lineIndex, "Exceeded 3 arguments");
+								return ControlFlow::Return;
 							}
-							valueIndex++;
+							return ControlFlow::Fallthrough;
 						});
 						if (valueIndex < 3)
 							outErrors.Push(lineIndex, "Less than 3 required arguments");
@@ -994,7 +999,8 @@ namespace TJA
 						{
 							value = ASCII::Trim(value);
 							if (value.empty())
-								return;
+								return ControlFlow::Fallthrough;
+							defer { ++valueIndex; };
 							if (valueIndex == 0) {
 								if (Time v; !tryParseTime(value, &v)) {
 									valid = false;
@@ -1011,8 +1017,9 @@ namespace TJA
 								}
 							} else {
 								outErrors.Push(lineIndex, "Exceeded 2 arguments");
+								return ControlFlow::Return;
 							}
-							valueIndex++;
+							return ControlFlow::Fallthrough;
 						});
 						if (valueIndex < 2) {
 							outErrors.Push(lineIndex, "Invalid lacking of 2 required arguments");
@@ -1036,7 +1043,8 @@ namespace TJA
 						{
 							value = ASCII::Trim(value);
 							if (value.empty())
-								return;
+								return ControlFlow::Fallthrough;
+							defer { ++valueIndex; };
 							if (valueIndex == 0) {
 								if (!tryParseTime(value, &param.Duration)) {
 									outErrors.Push(lineIndex, "Invalid duration time '%.*s'", FmtStrViewArgs(value));
@@ -1068,8 +1076,9 @@ namespace TJA
 								}
 							} else if (valueIndex > 3) {
 								outErrors.Push(lineIndex, "Exceeded 3 arguments");
+								return ControlFlow::Return;
 							}
-							valueIndex++;
+							return ControlFlow::Fallthrough;
 						});
 						if (direction == 0) {
 							param.Move.SetRealPart(-param.Move.GetRealPart());

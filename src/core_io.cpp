@@ -56,9 +56,12 @@ namespace Path
 		b8 anyExtensionMatches = false;
 		ASCII::ForEachInCharSeparatedList(packedExtensions, ';', [&](std::string_view extension)
 		{
-			if (extension.empty()) { assert(!"Accidental invalid packedExtensions format (?)"); return; }
-			if (ASCII::MatchesInsensitive(filePathExtension, extension))
+			if (extension.empty()) { assert(!"Accidental invalid packedExtensions format (?)"); return ControlFlow::Return; }
+			if (ASCII::MatchesInsensitive(filePathExtension, extension)) {
 				anyExtensionMatches = true;
+				return ControlFlow::Return;
+			}
+			return ControlFlow::Fallthrough;
 		});
 		return anyExtensionMatches;
 	}
@@ -387,7 +390,7 @@ namespace Shell
 		{
 		case IDABORT: return MessageBoxResult::Abort;
 		case IDCANCEL: return MessageBoxResult::Cancel;
-		case IDCONTINUE: return MessageBoxResult::Continue;
+		case IDCONTINUE: return MessageBoxResult::Next;
 		case IDIGNORE: return MessageBoxResult::Ignore;
 		case IDNO: return MessageBoxResult::No;
 		case IDOK: return MessageBoxResult::OK;

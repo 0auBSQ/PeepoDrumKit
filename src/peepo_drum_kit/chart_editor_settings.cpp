@@ -65,12 +65,14 @@ namespace PeepoDrumKit
 		b8 outSuccess = true; vec2 outTL {}, outSize {};
 		ASCII::ForEachInCommaSeparatedList(in, [&, index = 0](std::string_view value) mutable
 		{
+			defer { ++index; };
 			value = ASCII::Trim(value);
 			if (index == 0) { outSuccess &= ASCII::TryParse(value, outTL.x); }
-			if (index == 1) { outSuccess &= ASCII::TryParse(value, outTL.y); }
-			if (index == 2) { outSuccess &= ASCII::TryParse(value, outSize.x); }
-			if (index == 3) { outSuccess &= ASCII::TryParse(value, outSize.y); }
-			index++;
+			else if (index == 1) { outSuccess &= ASCII::TryParse(value, outTL.y); }
+			else if (index == 2) { outSuccess &= ASCII::TryParse(value, outSize.x); }
+			else if (index == 3) { outSuccess &= ASCII::TryParse(value, outSize.y); }
+			else { return ControlFlow::Return; };
+			return ControlFlow::Fallthrough;
 		});
 		out = Rect::FromTLSize(outTL, outSize); return outSuccess;
 	}
@@ -147,8 +149,11 @@ namespace PeepoDrumKit
 			{
 				auto resI = (i >= 2) ? MemberParseError("More than 2 ratio components")
 					: FromString(ASCII::Trim(part), out.TimeRatio[i++]);
-				if (resI.HasError)
+				if (resI.HasError) {
 					res = resI;
+					return ControlFlow::Return;
+				}
+				return ControlFlow::Fallthrough;
 			});
 			return res;
 		}
@@ -176,10 +181,9 @@ namespace PeepoDrumKit
 				if (res.HasError) {
 					hasAnyError = true;
 					lastErrorMessage = res.ErrorMessage;
+					return; // still preserve valid items
 				}
-				else {
-					out.push_back(fnConvert(v));
-				}
+				out.push_back(fnConvert(v));
 			});
 			return hasAnyError ? MemberParseError(lastErrorMessage) : IniMemberParseResult{};
 		}

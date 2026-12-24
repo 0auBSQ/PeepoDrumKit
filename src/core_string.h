@@ -134,59 +134,70 @@ namespace ASCII
 	constexpr std::string_view TrimSuffix(std::string_view v, std::string_view suffix) { return EndsWith(v, suffix) ? v.substr(0, v.size() - suffix.size()) : v; }
 	constexpr std::string_view TrimSuffixInsensitive(std::string_view v, std::string_view suffix) { return EndsWithInsensitive(v, suffix) ? v.substr(0, v.size() - suffix.size()) : v; }
 
+	// both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next line
 	template <typename Func>
-	void ForEachLineInMultiLineString(std::string_view multiLineString, b8 includeEmptyTrailingLine, Func perLineFunc)
+	ControlFlow ForEachLineInMultiLineString(std::string_view multiLineString, b8 includeEmptyTrailingLine, Func perLineFunc)
 	{
 		const char* const begin = multiLineString.data();
 		const char* const end = multiLineString.data() + multiLineString.size();
 		const char* readHead = begin;
 		const char* lineBegin = begin;
 
-		if (includeEmptyTrailingLine && begin == end)
-			perLineFunc(std::string_view(begin, 0));
+		if (includeEmptyTrailingLine && begin == end) {
+			auto res = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perLineFunc, std::string_view(begin, 0));
+			if (res >= ControlFlow::Break)
+				return (res == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
+		}
 
 		while (readHead < end)
 		{
 			if (&readHead[1] == end)
 			{
 				const char* lineEnd = end;
-				perLineFunc(std::string_view(lineBegin, (lineEnd - lineBegin)));
+				if (auto res = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perLineFunc, std::string_view(lineBegin, (lineEnd - lineBegin)));
+					res >= ControlFlow::Break
+					)
+					return (res == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 
-				if (includeEmptyTrailingLine && &lineEnd[-1] >= begin && lineEnd[-1] == '\n')
-					perLineFunc(std::string_view(lineEnd, 0));
+				if (includeEmptyTrailingLine && &lineEnd[-1] >= begin && lineEnd[-1] == '\n') {
+					auto res = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perLineFunc, std::string_view(lineEnd, 0));
+					if (res >= ControlFlow::Break)
+						return (res == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
+				}
 			}
 			else if (readHead[0] == '\n')
 			{
 				const char* lineEnd = (&readHead[-1] >= begin && readHead[-1] == '\r') ? (readHead - 1) : readHead;
-				perLineFunc(std::string_view(lineBegin, (lineEnd - lineBegin)));
+				auto res = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perLineFunc, std::string_view(lineBegin, (lineEnd - lineBegin)));
+				if (res >= ControlFlow::Break)
+					return (res == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 				lineBegin = (readHead + 1);
 			}
 			readHead++;
 		}
+		return ControlFlow::Fallthrough;
 	}
 
+	// both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next item
 	template <typename Func>
-	void ForEachInCharSeparatedList(std::string_view separatedList, char separator, Func perValueFunc)
+	ControlFlow ForEachInCharSeparatedList(std::string_view separatedList, char separator, Func perValueFunc)
 	{
 		for (size_t absoluteIndex = 0; absoluteIndex < separatedList.size(); absoluteIndex++)
 		{
 			const std::string_view separatedValue = separatedList.substr(absoluteIndex, separatedList.find_first_of(separator, absoluteIndex) - absoluteIndex);
-			if constexpr (expect_type_v<std::invoke_result_t<Func, const std::string_view&>, ControlFlow>) {
-				if (perValueFunc(separatedValue) == ControlFlow::Break)
-					return;
-			}
-			else {
-				perValueFunc(separatedValue);
-			}
+			auto res = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perValueFunc, separatedValue);
+			if (res >= ControlFlow::Break)
+				return (res == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 			absoluteIndex += separatedValue.size();
 		}
+		return ControlFlow::Fallthrough;
 	}
 
 	template <typename Func>
-	void ForEachInCommaSeparatedList(std::string_view commaSeparatedList, Func perValueFunc) { return ForEachInCharSeparatedList(commaSeparatedList, ',', perValueFunc); }
+	ControlFlow ForEachInCommaSeparatedList(std::string_view commaSeparatedList, Func perValueFunc) { return ForEachInCharSeparatedList(commaSeparatedList, ',', perValueFunc); }
 
 	template <typename Func>
-	void ForEachInSpaceSeparatedList(std::string_view spaceSeparatedList, Func perValueFunc) { return ForEachInCharSeparatedList(spaceSeparatedList, ' ', perValueFunc); }
+	ControlFlow ForEachInSpaceSeparatedList(std::string_view spaceSeparatedList, Func perValueFunc) { return ForEachInCharSeparatedList(spaceSeparatedList, ' ', perValueFunc); }
 
 	// { sign, whole, point, exp, end }
 	template <typename CharT, expect_type_t<CharT, char> = true>

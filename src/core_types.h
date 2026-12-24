@@ -121,12 +121,30 @@ template <typename T>
 using remove_member_pointer_t = typename remove_member_pointer<T>::type;
 
 // NOTE: Specifically to be used with ForEachX(perXFunc) style iterator functions
-enum class ControlFlow : u8 { Fallthrough, Continue, Break };
+// Mirroring C++ keywords, except `ContinueFromNext` for `continue` to avoid confusions
+// * Topmost function: Should only directly return `Fallthrough` or `Return`
+// * Iteration function without loops: non-`Fallthrough` value are forwarded and returned
+// * `ContinueFromNext` & `Break` are forwarded and returned to and done in the topmost loop,
+//   check the iterator function for their exact behavior
+// * `Return` is forwarded and returned to the topmost function to make it return `Return`
+enum class ControlFlow : u8 { Fallthrough, ContinueFromNext, Break, Return };
 
 // Similar to std::void_t<T> but differetiates values; for SFINAE (template substitution programming)
 template <typename T, T Value>
 using void_v = void;
 
+// NOTE: To allow checking the result of possibly void function callback
+template <auto Value, typename Func, typename... TArgs>
+constexpr decltype(auto) InvokeWithDefaultReturn(Func&& action, TArgs&&... args)
+{
+	if constexpr (std::is_void_v<decltype(std::forward<Func>(action)(std::forward<TArgs>(args)...))>) {
+		std::forward<Func>(action)(std::forward<TArgs>(args)...);
+		return Value;
+	}
+	else {
+		return std::forward<Func>(action)(std::forward<TArgs>(args)...);
+	}
+}
 
 // NOTE: same as C++26 std::constant_wrapper & std::cw, but only for integral types (including enums)
 template <auto Value>

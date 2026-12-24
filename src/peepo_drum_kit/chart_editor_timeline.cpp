@@ -389,8 +389,9 @@ namespace PeepoDrumKit
 		b8 IsVisible() const { return ClipTop < ClipBottom && LocalY < ClipBottom && LocalY + LocalHeight > ClipTop; }
 	};
 
+	// Both `ControlFlow::Fallthough` & `ControlFlow::ContinueFromNext` go the the next list
 	template <typename Func>
-	static void ForEachTimelineRow(const ChartTimeline& timeline, Func perRowFunc)
+	static ControlFlow ForEachTimelineRow(const ChartTimeline& timeline, Func perRowFunc)
 	{
 		const TimelineRowLayout layout(timeline.Camera);
 		const f32 contentHeight = timeline.Regions.Content.GetHeight();
@@ -404,9 +405,12 @@ namespace PeepoDrumKit
 			const f32 localY = pinned ? top : top - timeline.Camera.PositionCurrent.y;
 			const f32 clipTop = pinned ? 0.0f : layout.PinnedHeight;
 			const f32 clipBottom = pinned ? Min(layout.PinnedHeight, contentHeight) : contentHeight;
-			perRowFunc(ForEachRowData { rowType, localY, height, clipTop, clipBottom, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perRowFunc, ForEachRowData { rowType, localY, height, clipTop, clipBottom, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
+			if (flow >= ControlFlow::Break)
+				return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 			top += height;
 		}
+		return ControlFlow::Fallthrough;
 	}
 
 	template <typename Func>
@@ -415,7 +419,7 @@ namespace PeepoDrumKit
 		ForEachTimelineRow(timeline, [&](const ForEachRowData& row)
 		{
 			if (!row.IsVisible())
-				return;
+				return ControlFlow::Fallthrough;
 
 			// Clip ImGui input as well as drawing so sidebar controls can't cover the pinned labels.
 			Gui::PushClipRect(region.TL + vec2(0.0f, row.ClipTop), vec2(region.BR.x, region.TL.y + row.ClipBottom), true);
@@ -424,8 +428,10 @@ namespace PeepoDrumKit
 				Gui::GetWindowDrawList()->AddRectFilled(vec2(region.TL.x, y - 3.0f), vec2(region.BR.x, y), IM_COL32(160, 160, 160, 80));
 			else
 				Gui::GetWindowDrawList()->AddLine(vec2(region.TL.x, y), vec2(region.BR.x, y), separatorColor);
-			drawRow(row);
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(drawRow, row);
 			Gui::PopClipRect();
+
+			return flow;
 		});
 	}
 
@@ -450,13 +456,15 @@ namespace PeepoDrumKit
 		b8 IsEndOfChart;
 	};
 
+	// topmost loop is the `ForEachBeatBar` call
+	// `ControlFlow::ContinueFromNext` goes to the next bar
 	template <typename Func>
-	static void ForEachTimelineVisibleGridLine(ChartTimeline& timeline, ChartContext& context, Time visibleTimeOverdraw, Func perGridFunc)
+	static ControlFlow ForEachTimelineVisibleGridLine(ChartTimeline& timeline, ChartContext& context, Time visibleTimeOverdraw, Func perGridFunc)
 	{
 		// TODO: Rewrite all of this to correctly handle tempo map changes and take GuiScaleFactor text size into account
 		/* // TEMP: */ static constexpr Time GridTimeStep = Time::FromSec(1.0);
 		if (GridTimeStep.Seconds <= 0.0)
-			return;
+			return ControlFlow::Fallthrough;
 
 		// TODO: Not too sure about the exact values here, these just came from randomly trying out numbers until it looked about right
 		const f32 minAllowedSpacing = GuiScale(128.0f);
@@ -479,19 +487,22 @@ namespace PeepoDrumKit
 
 		const CourseBeatRange range = context.GetUsedBeatRangeFast();
 		const auto& tempoMap = context.ChartSelectedCourse->TempoMap;
-		tempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
+		return tempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
 			const Time timeIt = tempoMap.BeatToTime(it.Beat);
 			const bool pastEnd = !range.Contains(it.Beat);
 
 			if ((gridLineIndex++ % gridLineModToSkip) == 0)
 			{
-				if (timeIt >= minMaxVisibleTime.Min && timeIt <= minMaxVisibleTime.Max)
-					perGridFunc(ForEachGridLineData { timeIt, it.BarIndex, it.IsBar, it.Beat, pastEnd });
+				if (timeIt >= minMaxVisibleTime.Min && timeIt <= minMaxVisibleTime.Max) {
+					auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perGridFunc, ForEachGridLineData{ timeIt, it.BarIndex, it.IsBar, it.Beat, pastEnd });
+					if (flow != ControlFlow::Fallthrough)
+						return flow;
+				}
 			}
 
 			if (timeIt >= minMaxVisibleTime.Max || (it.IsBar && pastEnd))
-				return ControlFlow::Break;
+				return ControlFlow::Return;
 
 			// Skip the interior of offscreen bars and beats spaced less than a pixel apart.
 			if (const auto endTime = UniformBarEndTime(tempoMap, it))
@@ -501,7 +512,7 @@ namespace PeepoDrumKit
 				if (Max(timeIt, *endTime) < minMaxVisibleTime.Min || spacing < timeline.Camera.TimePerScreenPixel().Seconds)
 				{
 					gridLineIndex += beatsPerBar - 1;
-					return ControlFlow::Continue;
+					return ControlFlow::ContinueFromNext;
 				}
 			}
 			return ControlFlow::Fallthrough;
@@ -1326,7 +1337,7 @@ namespace PeepoDrumKit
 			context.ChartSelectedCourse->TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 			{
 				if (it.Beat >= cursorBeatEnd)
-					return ControlFlow::Break;
+					return ControlFlow::Return;
 
 				const Time beatTime = context.BeatToTime(it.Beat);
 				const Time offsetBeatTime = (beatTime - futureOffset);
@@ -1337,7 +1348,7 @@ namespace PeepoDrumKit
 					const bool atStart = !metronome.HasOnPlaybackStartTimeBeenPlayed &&
 						(beatTime - cursorTimeOnPlaybackStart).Seconds <= startTolerance && (cursorTimeOnPlaybackStart - *endTime).Seconds <= startTolerance;
 					if (!atStart && (*endTime - futureOffset < nonSmoothCursorLastFrame || offsetBeatTime >= nonSmoothCursorThisFrame))
-						return ControlFlow::Continue;
+						return ControlFlow::ContinueFromNext;
 				}
 
 				// BUG: This is definitely too lenient and easily falsely triggers 1/16th after a bar start
@@ -1347,7 +1358,7 @@ namespace PeepoDrumKit
 					metronome.HasOnPlaybackStartTimeBeenPlayed = true;
 					metronome.LastPlayedBeatTime = beatTime;
 					context.SfxVoicePool.PlaySound(it.IsBar ? SoundEffectType::MetronomeBar : SoundEffectType::MetronomeBeat);
-					return ControlFlow::Break;
+					return ControlFlow::Return;
 				}
 
 				if (offsetBeatTime >= nonSmoothCursorLastFrame && offsetBeatTime < nonSmoothCursorThisFrame)
@@ -1358,7 +1369,7 @@ namespace PeepoDrumKit
 						const Time startTime = Min((nonSmoothCursorThisFrame - beatTime), Time::Zero());
 						context.SfxVoicePool.PlaySound(it.IsBar ? SoundEffectType::MetronomeBar : SoundEffectType::MetronomeBeat, startTime);
 					}
-					return ControlFlow::Break;
+					return ControlFlow::Return;
 				}
 
 				return ControlFlow::Fallthrough;
@@ -1585,30 +1596,29 @@ namespace PeepoDrumKit
 				struct { i32 I32; f32 F32; f64 F64; Complex CPX; std::string_view Str; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
 				ASCII::ForEachInCommaSeparatedList(itemParam, [&, paramIndex = 0](std::string_view vFull) mutable
 				{
-					if (paramIndex < ArrayCount(parsedParams))
+					defer{ ++paramIndex; };
+					if (paramIndex >= ArrayCount(parsedParams))
+						return ControlFlow::Return;
+
+					parsedParams[paramIndex].Str = vFull;
+					if (auto v = ASCII::Trim(vFull); !v.empty())
 					{
-						parsedParams[paramIndex].Str = vFull;
-						if (auto v = ASCII::Trim(vFull); !v.empty())
+						if (paramIndex == 0 || (paramIndex == 1 && (itemType == "Note" || itemType == "GoGo")))
 						{
-							if (paramIndex == 0 || (paramIndex == 1 && (itemType == "Note" || itemType == "GoGo")))
-							{
-								valid &= Beat::TryParse(v, paramIndex == 0 ? start : duration, legacyTicks);
-								++paramIndex;
-								return;
-							}
-							if (paramIndex == 1 && itemType == "Lyric") // argument can contain commas
-							{
-								parsedParams[paramIndex].Str = { vFull.data(), static_cast<size_t>(&*itemParam.end() - vFull.data())};
-								paramIndex = ArrayCount(parsedParams);
-								return;
-							}
-							parsedParams[paramIndex].IsValidI32 = ASCII::TryParse(v, parsedParams[paramIndex].I32);
-							ASCII::TryParse(v, parsedParams[paramIndex].F64);
-							parsedParams[paramIndex].IsValidF32 = ASCII::TryParse(v, parsedParams[paramIndex].F32);
-							parsedParams[paramIndex].IsValidCPX = ASCII::TryParse(v, parsedParams[paramIndex].CPX);
+							valid &= Beat::TryParse(v, paramIndex == 0 ? start : duration, legacyTicks);
+							return ControlFlow::Fallthrough;
 						}
+						if (paramIndex == 1 && itemType == "Lyric") // argument can contain commas
+						{
+							parsedParams[paramIndex].Str = { vFull.data(), static_cast<size_t>(&*itemParam.end() - vFull.data())};
+							return ControlFlow::Return;
+						}
+						parsedParams[paramIndex].IsValidI32 = ASCII::TryParse(v, parsedParams[paramIndex].I32);
+						ASCII::TryParse(v, parsedParams[paramIndex].F64);
+						parsedParams[paramIndex].IsValidF32 = ASCII::TryParse(v, parsedParams[paramIndex].F32);
+						parsedParams[paramIndex].IsValidCPX = ASCII::TryParse(v, parsedParams[paramIndex].CPX);
 					}
-					paramIndex++;
+					return ControlFlow::Fallthrough;
 				});
 
 				if (itemType == "Tempo")
@@ -1875,8 +1885,11 @@ namespace PeepoDrumKit
 				{
 					const Beat itStart = GetBeat(it, course);
 					const Beat itEnd = itStart + GetBeatDuration(it, course);
-					if ((itStart <= rangeSelectionMax) && (itEnd >= rangeSelectionMin))
+					if (itStart > rangeSelectionMax)
+						return ControlFlow::ContinueFromNext;
+					if (itEnd >= rangeSelectionMin)
 						SetIsSelected(true, it, course);
+					return ControlFlow::Fallthrough;
 				});
 			}
 		} break;
@@ -2256,28 +2269,32 @@ namespace PeepoDrumKit
 		ApplyForEachGenericList([&](GenericList list, const auto& items)
 		{
 			const auto& row = rows[EnumToIndex(list)];
-			if (conflict || (row.Destinations.empty() && row.Removed.empty()))
-				return;
+			if (conflict)
+				return ControlFlow::Return;
+			if (row.Destinations.empty() && row.Removed.empty())
+				return ControlFlow::Fallthrough;
+
 			for (size_t i = 0; i < items.size(); ++i)
 			{
 				const Beat start = GetBeat(items[i]);
-				if (row.Removed.count(start))
+				if (row.Removed.find(start) != row.Removed.end())
 				{
 					// Imported commands can share a start. RemoveAtBeat and
 					// InsertOrUpdate cannot round-trip that group through undo.
 					if (i + 1 < items.size() && GetBeat(items[i + 1]) == start)
 					{
 						conflict = true;
-						return;
+						return ControlFlow::Return;
 					}
 					continue;
 				}
 				if (row.Overlaps(list, start, start + GetBeatDuration(items[i])))
 				{
 					conflict = true;
-					break;
+					return ControlFlow::Return;
 				}
 			}
+			return ControlFlow::Fallthrough;
 		}, course);
 		return conflict;
 	}
@@ -3631,6 +3648,9 @@ namespace PeepoDrumKit
 								? (top <= center && center <= bottom)
 								: (rowIt.LocalY < bottom && rowIt.LocalY + rowIt.LocalHeight > top));
 
+							if (BoxSelection.Action != BoxSelectionAction::Clear && !isYInsideSelectionBox)
+								return;
+
 							for (size_t i = 0; i < GetGenericListCount(*context.ChartSelectedCourse, list); i++)
 							{
 								Beat beatStart {}, beatDuration {};
@@ -3641,6 +3661,9 @@ namespace PeepoDrumKit
 								const b8 hasTimeDuration = TryGet<GenericMember::F32_JPOSScrollDuration>(*context.ChartSelectedCourse, list, i, timeDuration);
 								const b8 hasIsSelected = TryGet<GenericMember::B8_IsSelected>(*context.ChartSelectedCourse, list, i, isSelected);
 								assert(hasBeatStart && hasIsSelected);
+
+								if (BoxSelection.Action != BoxSelectionAction::Clear && beatStart > selectionBeatMax)
+									return;
 
 								// Note: Ignore negative-length body
 								const Beat beatMin = beatStart;

@@ -2675,16 +2675,33 @@ namespace PeepoDrumKit
 		
 		IsAnyItemNotInListSelectedT GetIsAnyItemNotInListSelected() const
 		{
-			IsAnyItemNotInListSelectedT res = {}; // all false
+			// for each selected item, mark all other lists as true
+			// 0 list selected => all false
+			// 1 list selected => the list is false, other true
+			// 2 or more lists selected => all true
+			// Notes have a list per branch, counted as one list here for usage
+			GenericList soloList = {};
+			b8 anySelected = false;
 			ForEachSelectedChartItem(course, [&](const ForEachChartItemData& it)
 			{
-				// Notes have a list per branch, counted as one list here for existing usages
-				const auto itemList = IsNotesList(it.List) ? GenericList::Notes_Normal : it.List;
-				for (GenericList list = {}; list != GenericList::Count; IncrementEnum(list)) {
-					const auto checkedList = IsNotesList(list) ? GenericList::Notes_Normal : list;
-					if (itemList != checkedList) res[EnumToIndex(itemList)] = true;
+				auto listByEventT = it.List;
+				if (IsNotesList(it.List))
+					listByEventT = GenericList::Notes_Normal;
+				if (!anySelected) {
+					anySelected = true;
+					soloList = listByEventT;
+					return ControlFlow::ContinueFromNext;
 				}
+				// not solo
+				soloList = GenericList::Count;
+				return ControlFlow::Return;
 			});
+			IsAnyItemNotInListSelectedT res = {}; // all false
+			if (anySelected) {
+				res.fill(true);
+				if (soloList < GenericList::Count) // is solo
+					res[EnumToIndex(soloList)] = false;
+			}
 			return res;
 		}
 
@@ -3180,6 +3197,7 @@ namespace PeepoDrumKit
 					helpers.WithID<GenericList::GoGoRanges>([&](auto List)
 					{
 						const GoGoRange* atCursor = course.GoGoRanges.TryFindOverlappingBeat(helpers.cursorBeatToEditMax, helpers.cursorBeatToEditMax, false, true, true);
+
 
 						Gui::BeginDisabled(!helpers.hasRangeSelection);
 						if (Gui::Button(UI_WindowName("ACT_EVENT_SET_FROM_RANGE_SELECTION"), { getInsertButtonWidth(), 0.0f }))

@@ -1379,19 +1379,28 @@ namespace PeepoDrumKit
 	// Apply `action` on `args` resolved by every valid `list` (unrolled in compile-time)
 	// `action` receives a `list` argument, which implicitly converts to a constexpr GenericList value and can be used within template arguments
 	// The returned value from `action` is ignored for simplicity.
+	// Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next list
 	template <GenericList... Lists, typename FAction, typename... TCastedArgs>
-	constexpr void ApplyForEachGenericList(enum_sequence<GenericList, Lists...>, FAction&& action, TCastedArgs&&... args)
+	constexpr ControlFlow ApplyForEachGenericList(enum_sequence<GenericList, Lists...>, FAction&& action, TCastedArgs&&... args)
 	{
+		ControlFlow flow = ControlFlow::Fallthrough;
 		([&] {
+			if (flow >= ControlFlow::Break)
+				return;
 			constexpr GenericList List = Lists;
-			action(get<List>(GetTagAsConstexpr_T{}), get<List>(std::forward<TCastedArgs>(args))...);
+			const auto innerFlow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(
+				std::forward<FAction>(action), get<List>(GetTagAsConstexpr_T{}), get<List>(std::forward<TCastedArgs>(args))...);
+			if (innerFlow >= ControlFlow::Break)
+				flow = innerFlow;
 		}(), ...);
+		return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 	}
 
+	// Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next list
 	template <typename FAction, typename... TCastedArgs>
-	constexpr void ApplyForEachGenericList(FAction&& action, TCastedArgs&&... args)
+	constexpr ControlFlow ApplyForEachGenericList(FAction&& action, TCastedArgs&&... args)
 	{
-		ApplyForEachGenericList(make_enum_sequence<GenericList>(), std::forward<FAction>(action), std::forward<TCastedArgs>(args)...);
+		return ApplyForEachGenericList(make_enum_sequence<GenericList>(), std::forward<FAction>(action), std::forward<TCastedArgs>(args)...);
 	}
 
 	// course list attribute query functions
@@ -1546,22 +1555,35 @@ namespace PeepoDrumKit
 		size_t Index;
 	};
 
+	// topmost loop is in ApplyForEachGenericList(...)
+	// `ControlFlow::ContinueFromNext` goes to the next list
 	template <typename Func>
-	constexpr void ForEachChartItem(const ChartCourse& course, Func perItemFunc)
+	constexpr ControlFlow ForEachChartItem(const ChartCourse& course, Func perItemFunc)
 	{
-		ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
-			for (size_t i = 0; i < typedList.size(); i++)
-				perItemFunc(ForEachChartItemData{ list, i });
+		return ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
+			for (size_t i = 0; i < typedList.size(); i++) {
+				const auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perItemFunc, ForEachChartItemData{ list, i });
+				if (flow != ControlFlow::Fallthrough)
+					return flow;
+			}
+			return ControlFlow::Fallthrough;
 		}, course);
 	}
 
+	// topmost loop is in ApplyForEachGenericList(...)
+	// `ControlFlow::ContinueFromNext` go to the next list
 	template <typename Func>
-	constexpr void ForEachSelectedChartItem(const ChartCourse& course, Func perSelectedItemFunc)
+	constexpr ControlFlow ForEachSelectedChartItem(const ChartCourse& course, Func perSelectedItemFunc)
 	{
-		ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
-			for (size_t i = 0; i < typedList.size(); i++)
-				if (typedList[i].IsSelected)
-					perSelectedItemFunc(ForEachChartItemData{ list, i });
+		return ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
+			for (size_t i = 0; i < typedList.size(); i++) {
+				if (typedList[i].IsSelected) {
+					auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perSelectedItemFunc, ForEachChartItemData{ list, i });
+					if (flow != ControlFlow::Fallthrough)
+						return flow;
+				}
+			}
+			return ControlFlow::Fallthrough;
 		}, course);
 	}
 
@@ -1597,11 +1619,11 @@ namespace PeepoDrumKit
 			course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 				{
 					if (!it.IsBar)
-						return ControlFlow::Continue;
+						return ControlFlow::ContinueFromNext;
 					if (!compare(it.Beat, beat))
-						return ControlFlow::Break;
+						return ControlFlow::Return;
 					beatLastBarline = it.Beat;
-					return ControlFlow::Continue;
+					return ControlFlow::ContinueFromNext;
 				});
 			lastEffectBeat = std::max(lastEffectBeat, beatLastBarline);
 		}
@@ -1644,12 +1666,12 @@ namespace PeepoDrumKit
 			course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 				{
 					if (!it.IsBar)
-						return ControlFlow::Continue;
+						return ControlFlow::ContinueFromNext;
 					if (compare(it.Beat, beat)) {
 						beatFirstBarline = it.Beat;
-						return ControlFlow::Break;
+						return ControlFlow::Return;
 					}
-					return ControlFlow::Continue;
+					return ControlFlow::ContinueFromNext;
 				});
 			firstEffectBeat = std::min(firstEffectBeat, beatFirstBarline);
 		}

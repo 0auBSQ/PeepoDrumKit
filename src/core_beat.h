@@ -393,8 +393,10 @@ public:
 	inline ComplexF64 ToHBScrollBeat(Beat beat, Time time) const { return Accessor.ToHBScrollBeat(beat, time); }
 
 	struct ForEachBeatBarData { TimeSignature Signature; Beat Beat; i32 BarIndex; b8 IsBar; };
+
+	// `ControlFlow::ContinueFromNext` goes to the next bar
 	template <typename Func>
-	inline void ForEachBeatBar(Func perBeatBarFunc) const
+	inline ControlFlow ForEachBeatBar(Func perBeatBarFunc) const
 	{
 		BeatSortedForwardIterator<TimeSignatureChange> signatureChangeIt {};
 		Beat beatIt = {};
@@ -406,9 +408,11 @@ public:
 			if (!IsTimeSignatureSupported(thisSignature)) thisSignature = FallbackTimeSignature;
 
 			const Beat durationPerBar = abs(thisSignature.GetDurationPerBar());
-			if (auto flow = perBeatBarFunc(ForEachBeatBarData{ thisSignature, beatIt, barIndex, true }); flow == ControlFlow::Break) {
-				return;
-			} else if (flow == ControlFlow::Continue) {
+			if (auto flow = perBeatBarFunc(ForEachBeatBarData{ thisSignature, beatIt, barIndex, true }); flow == ControlFlow::Return) {
+				return ControlFlow::Return;
+			} else if (flow == ControlFlow::Break) {
+				break;
+			} else if (flow == ControlFlow::ContinueFromNext) {
 				beatIt += durationPerBar;
 				continue;
 			}
@@ -419,11 +423,16 @@ public:
 			for (i32 beatIndexWithinBar = 1; beatIndexWithinBar < beatsPerBar; beatIndexWithinBar++)
 			{
 				beatWithinBar += durationPerBeat;
-				if (perBeatBarFunc(ForEachBeatBarData { thisSignature, beatWithinBar, barIndex, false }) == ControlFlow::Break)
-					return;
+				if (auto flow = perBeatBarFunc(ForEachBeatBarData{ thisSignature, beatWithinBar, barIndex, false }); flow == ControlFlow::Return)
+					return ControlFlow::Return;
+				else if (flow == ControlFlow::ContinueFromNext)
+					break;
+				else if (flow == ControlFlow::Break)
+					return ControlFlow::Fallthrough;
 			}
 			beatIt += durationPerBar;
 		}
+		return ControlFlow::Fallthrough;
 	}
 };
 
