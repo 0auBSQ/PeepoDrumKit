@@ -1590,7 +1590,9 @@ namespace PeepoDrumKit
 					return;
 
 				const std::string_view itemType = ASCII::Trim(line.substr(0, openIndex));
-				const std::string_view itemParam = ASCII::Trim(line.substr(openIndex + sizeof('{'), (closeIndex - openIndex) - sizeof('}')));
+				const std::string_view itemParam = ASCII::TrimRight( // to kept intended trailing spaces for lyric
+					ASCII::TrimLeft(line.substr(openIndex + sizeof('{'), (closeIndex - openIndex) - sizeof('}')), 1),
+					1);
 
 				Beat start{}, duration{};
 				struct { i32 I32; f32 F32; f64 F64; Complex CPX; std::string_view Str; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
@@ -1600,6 +1602,8 @@ namespace PeepoDrumKit
 					if (paramIndex >= ArrayCount(parsedParams))
 						return ControlFlow::Return;
 
+					if (paramIndex > 0) // from ", "; to kept intended leading spaces for lyric
+						vFull = ASCII::TrimLeft(vFull, 1);
 					parsedParams[paramIndex].Str = vFull;
 					if (auto v = ASCII::Trim(vFull); !v.empty())
 					{

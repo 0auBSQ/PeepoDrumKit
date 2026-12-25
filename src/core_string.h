@@ -126,8 +126,18 @@ namespace ASCII
 	constexpr b8 EndsWith(std::string_view v, std::string_view suffix) { return (v.size() >= suffix.size() && (v.substr(v.size() - suffix.size()) == suffix)); }
 	constexpr b8 EndsWithInsensitive(std::string_view v, std::string_view suffix) { return (v.size() >= suffix.size() && MatchesInsensitive(v.substr(v.size() - suffix.size()), suffix)); }
 
-	constexpr std::string_view TrimLeft(std::string_view v) { size_t nonWS = v.find_first_not_of(WhitespaceCharacters); return (nonWS == std::string_view::npos) ? v : v.substr(nonWS); }
-	constexpr std::string_view TrimRight(std::string_view v) { size_t nonWS = v.find_last_not_of(WhitespaceCharacters); return (nonWS == std::string_view::npos) ? v : v.substr(0, nonWS + 1); }
+	constexpr std::string_view TrimLeft(std::string_view v, size_t maxTrimmed = SIZE_MAX)
+	{
+		auto searchLimit = std::min(v.size(), maxTrimmed);
+		size_t nonWS = v.substr(0, searchLimit).find_first_not_of(WhitespaceCharacters);
+		return v.substr((nonWS == std::string_view::npos) ? searchLimit : nonWS);
+	}
+	constexpr std::string_view TrimRight(std::string_view v, size_t maxTrimmed = SIZE_MAX)
+	{
+		auto searchHead = v.size() - std::min(v.size(), maxTrimmed);
+		size_t nonWS = v.substr(searchHead).find_last_not_of(WhitespaceCharacters);
+		return v.substr(0, (nonWS == std::string_view::npos) ? searchHead : searchHead + nonWS + 1);
+	}
 	constexpr std::string_view Trim(std::string_view v) { return TrimRight(TrimLeft(v)); }
 	constexpr std::string_view TrimPrefix(std::string_view v, std::string_view prefix) { return StartsWith(v, prefix) ? v.substr(prefix.size(), v.size() - prefix.size()) : v; }
 	constexpr std::string_view TrimPrefixInsensitive(std::string_view v, std::string_view prefix) { return StartsWithInsensitive(v, prefix) ? v.substr(prefix.size(), v.size() - prefix.size()) : v; }
