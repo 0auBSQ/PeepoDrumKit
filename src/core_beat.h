@@ -276,7 +276,7 @@ public:
 
 	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> T* TryFindNearestFromBeat(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt)
 	{
-		return const_cast<T*>(static_cast<const BeatSortedList<T>*>(this)->TryFindNearestFromBeat<UseBefore, UseExact, UseAfter, PreferLatest>(beat));
+		return const_cast<T*>(static_cast<const BeatSortedList<T>*>(this)->TryFindNearestFromBeat<UseBefore, UseExact, UseAfter, PreferLatest>(beat, start, end));
 	}
 	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> const T* TryFindNearestFromBeat(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt) const;
 
