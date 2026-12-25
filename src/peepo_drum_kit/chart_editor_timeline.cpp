@@ -3477,12 +3477,15 @@ namespace PeepoDrumKit
 			};
 
 			PlaceBindingsDownLastFrame = PlaceBindingsDownThisFrame;
-			PlaceBindingsDownThisFrame.Balloon = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteBalloon, InputModifierBehavior::Relaxed);
-			PlaceBindingsDownThisFrame.RollPa = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollPa, InputModifierBehavior::Relaxed);
-			PlaceBindingsDownThisFrame.RollClap = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollClap, InputModifierBehavior::Relaxed);
-			PlaceBindingsDownThisFrame.Drumroll = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed);
-			if (hasTimelineOrGamePreviewFocus)
-			{
+			PlaceBindingsDownThisFrame = {}; // all false
+			if (hasTimelineOrGamePreviewFocus) {
+				if (!Gui::GetIO().KeyCtrl) { // work around for Ctrl- binding conflicts
+					PlaceBindingsDownThisFrame.Balloon = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteBalloon, InputModifierBehavior::Relaxed);
+					PlaceBindingsDownThisFrame.RollPa = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollPa, InputModifierBehavior::Relaxed);
+					PlaceBindingsDownThisFrame.RollClap = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollClap, InputModifierBehavior::Relaxed);
+					PlaceBindingsDownThisFrame.Drumroll = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed);
+				}
+
 				if (updateNotePlacementBinding(*Settings.Input.Timeline_PlaceNoteDon, ToBigNoteIf(NoteType::Don, Gui::GetIO().KeyAlt)))
 					Gui::SetKeyOwner(ImGuiKey_ModAlt, Gui::GetItemID());
 				if (updateNotePlacementBinding(*Settings.Input.Timeline_PlaceNoteKa, ToBigNoteIf(NoteType::Ka, Gui::GetIO().KeyAlt)))
