@@ -331,7 +331,7 @@ namespace PeepoDrumKit
 	template <>
 	constexpr HiSpeedChange FallbackEvent<HiSpeedChange> = { Beat::Zero(), FallbackHiSpeed };
 	template <>
-	constexpr TimeSignatureChange FallbackEvent<TimeSignatureChange> = {Beat::Zero(), FallbackTimeSignature};
+	inline TimeSignatureChange FallbackEvent<TimeSignatureChange> = {Beat::Zero(), FallbackTimeSignature};
 
 	struct ScrollChange
 	{
@@ -343,6 +343,9 @@ namespace PeepoDrumKit
 
 	template <>
 	constexpr ScrollChange FallbackEvent<ScrollChange> = {Beat::Zero(), Complex(1.0f, 0.0f)};
+
+	enum class ERollStretchViewType { OpTk, Jiro2, Count }; // TJAP3: only horizontal rolls from right to left
+	constexpr cstr strRollStretchViewType[] = { "OpTk (roll body fixed)", "Jiro2 (roll stretchable)" };
 
 	enum class EScrollPosViewType { TJAP3, Jiro2, Disabled, Count };
 	constexpr cstr strScrollSpeedViewType[] = { u8"OpTk/TJAP3 (i is up)", u8"Jiro2 (i is down)", u8"Disabled" };
@@ -530,12 +533,6 @@ namespace PeepoDrumKit
 		inline auto& GetNotes(BranchType branch) { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
 		inline auto& GetNotes(BranchType branch) const { assert(branch < BranchType::Count); return (&Notes_Normal)[EnumToIndex(branch)]; }
 
-		TJA::GameType GameTypeAt(Beat beat) const
-		{
-			const auto* change = GameTypeChanges.TryFindLastAtBeat(beat);
-			return change ? change->Type : FallbackEvent<GameTypeChange>.Type;
-		}
-
 		void RecalculateNoteStates()
 		{
 			for (BranchType branch = BranchType::Normal; branch < BranchType::Count; IncrementEnum(branch))
@@ -599,6 +596,7 @@ namespace PeepoDrumKit
 		// std::string BackgroundMovieFileName;
 		// Time MovieOffset = {};
 
+		ERollStretchViewType RollStretchViewType = ERollStretchViewType::OpTk;
 		EScrollPosViewType ScrollSpeedViewType = EScrollPosViewType::TJAP3;
 		EScrollDistanceViewType ScrollDistance4BeatsType = EScrollDistanceViewType::PDK;
 
@@ -670,8 +668,12 @@ namespace PeepoDrumKit
 	using DebugCompareChartsOnMessageFunc = std::function<void(std::string_view message, b8 isError)>;
 	void DebugCompareCharts(const ChartProject& chartA, const ChartProject& chartB, DebugCompareChartsOnMessageFunc onMessageFunc);
 
+	struct ErrorBeatCourse : TJA::ErrorBeat {
+		ptrdiff_t IdxCourse = -1;
+	};
+
 	b8 CreateChartProjectFromTJA(const TJA::ParsedTJA& inTJA, ChartProject& out);
-	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, std::string* error = nullptr);
+	b8 ConvertChartProjectToTJA(const ChartProject& in, TJA::ParsedTJA& out, b8 includePeepoDrumKitComment = true, ErrorBeatCourse* error = nullptr, std::vector<ErrorBeatCourse>* warnings = nullptr);
 }
 
 namespace PeepoDrumKit
@@ -794,7 +796,13 @@ namespace PeepoDrumKit
 
 	/// tuple-like GenericMember access definition
 
+	// to get template argument for ApplySingleGenericMember and ApplySingleGenericList
+	struct GetTagAsConstexpr_T {};
+
 	// types with all members available
+
+	template <GenericMember Member>
+	constexpr __forceinline constant_wrapper_ints<Member> get(GetTagAsConstexpr_T) { return {}; }
 
 	template <GenericMember Member, typename GenericMemberUnionT, expect_type_t<GenericMemberUnionT, GenericMemberUnion> = true>
 	constexpr decltype(auto) get(GenericMemberUnionT&& values)
@@ -1048,7 +1056,9 @@ namespace PeepoDrumKit
 		X(GenericMember::CPX_HiSpeed)
 		X(GenericMember::GameType_V)
 #undef X
-		default: assert(false); return keep_or_static_cast<TRet>(vError);
+		default:
+			assert(IsEnumInBound(member)); // constexpr usages must pass assert, or compilation will fail
+			return keep_or_static_cast<TRet>(vError);
 		}
 	}
 
@@ -1188,7 +1198,6 @@ namespace PeepoDrumKit
 		union PODData
 		{
 			TempoChange Tempo;
-			TimeSignatureChange Signature;
 			Note Note;
 			ScrollChange Scroll;
 			BarLineChange BarLine;
@@ -1206,6 +1215,7 @@ namespace PeepoDrumKit
 		struct NonTrivialData
 		{
 			LyricChange Lyric;
+			TimeSignatureChange Signature;
 		} NonTrivial {};
 
 		GenericListStruct(const GenericListStruct& other) {
@@ -1245,6 +1255,9 @@ namespace PeepoDrumKit
 
 	/// tuple-like GenericList access definition
 
+	template <GenericList List>
+	constexpr __forceinline constant_wrapper_ints<List> get(GetTagAsConstexpr_T) { return {}; }
+
 	// member accessing in decltype(), enclose by () for returning a reference
 	template <GenericList List, typename ChartCourseT, expect_type_t<ChartCourseT, ChartCourse> = true>
 	constexpr decltype(auto) get(ChartCourseT&& course)
@@ -1266,14 +1279,15 @@ namespace PeepoDrumKit
 		else static_assert(false, "unhandled or invalid GenericList value");
 	}
 
+	// The type of course event list
 	template <GenericList List>
-	using GenericListType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<ChartCourse>()))>>;
+	using GenericListContainerType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<ChartCourse>()))>>;
 
 	template <GenericList List, typename GenericListStructT, expect_type_t<GenericListStructT, GenericListStruct> = true>
 	constexpr decltype(auto) get(GenericListStructT&& inValue)
 	{
 		if constexpr (List == GenericList::TempoChanges) return (std::forward<GenericListStructT>(inValue).POD.Tempo);
-		else if constexpr (List == GenericList::SignatureChanges) return (std::forward<GenericListStructT>(inValue).POD.Signature);
+		else if constexpr (List == GenericList::SignatureChanges) return (std::forward<GenericListStructT>(inValue).NonTrivial.Signature);
 		else if constexpr (List == GenericList::Notes_Normal) return (std::forward<GenericListStructT>(inValue).POD.Note);
 		else if constexpr (List == GenericList::Notes_Expert) return (std::forward<GenericListStructT>(inValue).POD.Note);
 		else if constexpr (List == GenericList::Notes_Master) return (std::forward<GenericListStructT>(inValue).POD.Note);
@@ -1291,7 +1305,7 @@ namespace PeepoDrumKit
 
 	// Access functions for concrete GenericListStruct types
 	template <GenericList List>
-	using GenericListStructType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<GenericListStruct>()))>>;
+	using GenericListItemType = std::remove_cv_t<std::remove_reference_t<decltype(get<List>(std::declval<GenericListStruct>()))>>;
 
 	template <typename T>
 	struct IsNonListChartEventTrait : std::false_type { };
@@ -1300,13 +1314,13 @@ namespace PeepoDrumKit
 	struct IsChartEventTypeHelper : std::false_type { };
 
 	template <typename T, GenericList... Lists>
-	struct IsChartEventTypeHelper<T, enum_sequence<GenericList, Lists...>> : std::bool_constant<(... || expect_type_v<T, GenericListStructType<Lists>>)> { };
+	struct IsChartEventTypeHelper<T, enum_sequence<GenericList, Lists...>> : std::bool_constant<(... || expect_type_v<T, GenericListItemType<Lists>>)> { };
 
 	template <typename T>
 	constexpr b8 IsChartEventType = IsNonListChartEventTrait<std::remove_cv_t<std::remove_reference_t<T>>>::value || IsChartEventTypeHelper<T, make_enum_sequence<GenericList>>::value;
 
 	template <typename T>
-	constexpr GenericList ChartEventTypeToGenericList = TypeToEnum<GenericListStructType, T, GenericList>;
+	constexpr GenericList ChartEventTypeToGenericList = TypeToEnum<GenericListItemType, T, GenericList>;
 
 	template <typename TEvent, typename GenericListStructT, expect_type_t<GenericListStructT, GenericListStruct> = true>
 	constexpr decltype(auto) get(GenericListStructT&& inValue)
@@ -1356,60 +1370,76 @@ namespace PeepoDrumKit
 		X(GenericList::HiSpeedChanges)
 		X(GenericList::GameTypeChanges)
 #undef X
-		default: assert(false); return keep_or_static_cast<TRet>(vError);
+		default:
+			assert(IsEnumInBound(list)); // constexpr usages must pass assert, or compilation will fail
+			return keep_or_static_cast<TRet>(vError);
 		}
 	}
 
 	// Apply `action` on `args` resolved by every valid `list` (unrolled in compile-time)
+	// `action` receives a `list` argument, which implicitly converts to a constexpr GenericList value and can be used within template arguments
 	// The returned value from `action` is ignored for simplicity.
+	// Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next list
 	template <GenericList... Lists, typename FAction, typename... TCastedArgs>
-	constexpr void ApplyForEachGenericList(enum_sequence<GenericList, Lists...>, FAction&& action, TCastedArgs&&... args)
+	constexpr ControlFlow ApplyForEachGenericList(enum_sequence<GenericList, Lists...>, FAction&& action, TCastedArgs&&... args)
 	{
+		ControlFlow flow = ControlFlow::Fallthrough;
 		([&] {
+			if (flow >= ControlFlow::Break)
+				return;
 			constexpr GenericList List = Lists;
-			action(Lists, get<List>(std::forward<TCastedArgs>(args))...);
+			const auto innerFlow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(
+				std::forward<FAction>(action), get<List>(GetTagAsConstexpr_T{}), get<List>(std::forward<TCastedArgs>(args))...);
+			if (innerFlow >= ControlFlow::Break)
+				flow = innerFlow;
 		}(), ...);
+		return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 	}
 
+	// Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next list
 	template <typename FAction, typename... TCastedArgs>
-	constexpr void ApplyForEachGenericList(FAction&& action, TCastedArgs&&... args)
+	constexpr ControlFlow ApplyForEachGenericList(FAction&& action, TCastedArgs&&... args)
 	{
-		ApplyForEachGenericList(make_enum_sequence<GenericList>(), std::forward<FAction>(action), std::forward<TCastedArgs>(args)...);
-	}
-
-	// course list attribute query helpers
-	struct GetRawByteSize_T {};
-
-	template <GenericMember Member>
-	constexpr __forceinline size_t get(GetRawByteSize_T) { return sizeof(GenericMemberType<Member>); }
-
-	struct GetListStructAvailableMemberFlags_T {};
-
-	template <GenericList List>
-	constexpr __forceinline GenericMemberFlags get(GetListStructAvailableMemberFlags_T) {
-		return AvailableMemberFlags<GenericListStructType<List>>;
+		return ApplyForEachGenericList(make_enum_sequence<GenericList>(), std::forward<FAction>(action), std::forward<TCastedArgs>(args)...);
 	}
 
 	// course list attribute query functions
-	constexpr b8 IsNotesList(GenericList list) { return (list == GenericList::Notes_Normal) || (list == GenericList::Notes_Expert) || (list == GenericList::Notes_Master); }
-	constexpr b8 ListHasDurations(GenericList list) { return IsNotesList(list) || (list == GenericList::GoGoRanges); }
+	constexpr b8 IsNotesList(GenericList list)
+	{
+		return ApplySingleGenericList<b8>(list,
+			[](auto&& List) constexpr { return expect_type_v<GenericListItemType<List>, Note>; }, false,
+			GetTagAsConstexpr_T{});
+	}
+	constexpr b8 ListHasDurations(GenericList list)
+	{
+		return ApplySingleGenericList<b8>(list,
+			[](auto&& List) constexpr { return IsMemberAvailable<GenericListItemType<List>, GenericMember::Beat_Duration>; }, false,
+			GetTagAsConstexpr_T{});
+	}
 	constexpr b8 ListIsStartAfterLastEndRequired(GenericList list) { return IsNotesList(list); }
-	constexpr b8 ListIsItemEndBounded(GenericList list) { return IsNotesList(list) || (list == GenericList::GoGoRanges) || (list == GenericList::JPOSScroll); }
+	constexpr b8 ListIsItemEndBounded(GenericList list) { return ListHasDurations(list) || (list == GenericList::JPOSScroll); }
 	constexpr b8 ListHasNoteStaticEffects(GenericList list) { return (list == GenericList::TempoChanges) || (list == GenericList::ScrollChanges) || (list == GenericList::ScrollType) || (list == GenericList::Sudden) || (list == GenericList::HiSpeedChanges) || (list == GenericList::GameTypeChanges); }
 	constexpr b8 ListHasBarlineStaticEffects(GenericList list) { return ListHasNoteStaticEffects(list) || (list == GenericList::BarLineChanges); }
+	constexpr BranchType ListBranchType(GenericList list)
+	{
+		return (list == GenericList::Notes_Normal) ? BranchType::Normal
+			: (list == GenericList::Notes_Expert) ? BranchType::Expert
+			: (list == GenericList::Notes_Master) ? BranchType::Master
+			: BranchType::Count;
+	}
 
 	constexpr size_t GetGenericMember_RawByteSize(GenericMember member)
 	{
 		return ApplySingleGenericMember<size_t>(member,
-			[](size_t size) constexpr { return size; }, 0, 0,
-			GetRawByteSize_T());
+			[](auto&& Member) constexpr { return sizeof(GenericMemberType<Member>); }, 0, 0,
+			GetTagAsConstexpr_T{});
 	}
 
 	constexpr GenericMemberFlags GetAvailableMemberFlags(GenericList list)
 	{
 		return ApplySingleGenericList<GenericMemberFlags>(list,
-			[](GenericMemberFlags flags) constexpr { return flags; }, GenericMemberFlags_None,
-			GetListStructAvailableMemberFlags_T());
+			[](auto&& List) constexpr { return AvailableMemberFlags<GenericListItemType<List>>; }, GenericMemberFlags_None,
+			GetTagAsConstexpr_T{});
 	}
 
 	constexpr size_t GetGenericListCount(const ChartCourse& course, GenericList list)
@@ -1506,28 +1536,54 @@ namespace PeepoDrumKit
 		return TryDo<Tags...>(std::forward<FAction>(action), std::forward<ChartCourseT>(c), std::forward<ForEachChartItemDataT>(data).List, std::forward<ForEachChartItemDataT>(data).Index, std::forward<Args>(args)...);
 	}
 
+	template <GenericList List, b8 Inclusive = true, b8 PreferLatest = true>
+	auto LastEventAtAndDefault(const ChartCourse& course, Beat beat) -> std::tuple<const GenericListItemType<List>*, const GenericListItemType<List>&>
+	{
+		const auto* pEvent = get<List>(course).TryFindLastAtBeat<Inclusive, PreferLatest>(beat);
+		if (pEvent)
+			return { pEvent, *pEvent };
+		return { nullptr, FallbackEvent<GenericListItemType<List>> };
+	}
+	template <GenericList List, b8 Inclusive = true, b8 PreferLatest = true>
+	const auto* LastEventAt(const ChartCourse& course, Beat beat) { return std::get<0>(LastEventAtAndDefault<List, Inclusive, PreferLatest>(course, beat)); }
+	template <GenericList List, b8 Inclusive = true, b8 PreferLatest = true>
+	const auto& LastEventAtOrDefault(const ChartCourse& course, Beat beat) { return std::get<1>(LastEventAtAndDefault<List, Inclusive, PreferLatest>(course, beat)); }
+
 	struct ForEachChartItemData
 	{
 		GenericList List;
 		size_t Index;
 	};
 
+	// topmost loop is in ApplyForEachGenericList(...)
+	// `ControlFlow::ContinueFromNext` goes to the next list
 	template <typename Func>
-	constexpr void ForEachChartItem(const ChartCourse& course, Func perItemFunc)
+	constexpr ControlFlow ForEachChartItem(const ChartCourse& course, Func perItemFunc)
 	{
-		ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
-			for (size_t i = 0; i < typedList.size(); i++)
-				perItemFunc(ForEachChartItemData{ list, i });
+		return ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
+			for (size_t i = 0; i < typedList.size(); i++) {
+				const auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perItemFunc, ForEachChartItemData{ list, i });
+				if (flow != ControlFlow::Fallthrough)
+					return flow;
+			}
+			return ControlFlow::Fallthrough;
 		}, course);
 	}
 
+	// topmost loop is in ApplyForEachGenericList(...)
+	// `ControlFlow::ContinueFromNext` go to the next list
 	template <typename Func>
-	constexpr void ForEachSelectedChartItem(const ChartCourse& course, Func perSelectedItemFunc)
+	constexpr ControlFlow ForEachSelectedChartItem(const ChartCourse& course, Func perSelectedItemFunc)
 	{
-		ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
-			for (size_t i = 0; i < typedList.size(); i++)
-				if (typedList[i].IsSelected)
-					perSelectedItemFunc(ForEachChartItemData{ list, i });
+		return ApplyForEachGenericList([&](GenericList list, auto&& typedList) {
+			for (size_t i = 0; i < typedList.size(); i++) {
+				if (typedList[i].IsSelected) {
+					auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perSelectedItemFunc, ForEachChartItemData{ list, i });
+					if (flow != ControlFlow::Fallthrough)
+						return flow;
+				}
+			}
+			return ControlFlow::Fallthrough;
 		}, course);
 	}
 
@@ -1563,11 +1619,11 @@ namespace PeepoDrumKit
 			course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 				{
 					if (!it.IsBar)
-						return ControlFlow::Continue;
+						return ControlFlow::ContinueFromNext;
 					if (!compare(it.Beat, beat))
-						return ControlFlow::Break;
+						return ControlFlow::Return;
 					beatLastBarline = it.Beat;
-					return ControlFlow::Continue;
+					return ControlFlow::ContinueFromNext;
 				});
 			lastEffectBeat = std::max(lastEffectBeat, beatLastBarline);
 		}
@@ -1610,12 +1666,12 @@ namespace PeepoDrumKit
 			course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 				{
 					if (!it.IsBar)
-						return ControlFlow::Continue;
+						return ControlFlow::ContinueFromNext;
 					if (compare(it.Beat, beat)) {
 						beatFirstBarline = it.Beat;
-						return ControlFlow::Break;
+						return ControlFlow::Return;
 					}
-					return ControlFlow::Continue;
+					return ControlFlow::ContinueFromNext;
 				});
 			firstEffectBeat = std::min(firstEffectBeat, beatFirstBarline);
 		}

@@ -418,7 +418,7 @@ namespace TJA
 		ParsedChartCommandType Type;
 		struct ParamData
 		{
-			std::string RawLine;
+			std::string RawLine; // in `#COMMAND value`
 			b8 ImplicitEnd = false;
 			struct { std::vector<NoteType> Notes; } MeasureNotes;
 			struct { TimeSignature Value; } ChangeTimeSignature;
@@ -601,20 +601,20 @@ namespace TJA
 		f32 Duration;
 	};
 
-	// Preserve the source subdivision and the order of commands sharing a beat.
+	// Preserve the source measure subdivision and the order of commands sharing a beat.
 	struct MeasureLayout
 	{
 		Beat Start, Duration;
-		size_t Slots = 0;
+		size_t Subdivs = 0;
 		std::vector<std::pair<Beat, ParsedChartCommandType>> Order;
-		struct Meter { Beat Offset; TimeSignature Value; std::string Text; };
+		struct Meter { Beat Offset; TimeSignature Value; std::string Text; }; // actual beat is Start + Offset; Text is `N/D`
 		std::vector<Meter> Meters;
 	};
 
 	struct ConvertedMeasure
 	{
 		Beat StartTime;
-		TimeSignature TimeSignature;
+		TimeSignature TimeSignature; // internal effective #MEASURE; all actual #MEASUREs are in Layout.Meters
 		std::vector<ConvertedNote> Notes;
 		std::vector<ConvertedTempoChange> TempoChanges;
 		std::vector<ConvertedHiSpeedChange> HiSpeedChanges;
@@ -653,7 +653,12 @@ namespace TJA
 		std::vector<ConvertedGoGoRange> GoGoRanges;
 	};
 
-	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands, std::string* error = nullptr);
+	struct ErrorBeat {
+		std::string Message;
+		Beat Beat = Beat::OpenEnd();
+	};
+
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<TJA::ConvertedMeasure>& inMeasures, std::vector<TJA::ParsedChartCommand>& outCommands, ErrorBeat* error = nullptr, std::vector<ErrorBeat>* warnings = nullptr);
 
 	ConvertedCourse ConvertParsedToConvertedCourse(const ParsedTJA& inContent, const ParsedCourse& inCourse);
 }

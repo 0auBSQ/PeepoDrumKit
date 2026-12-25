@@ -14,14 +14,14 @@ struct Beat
 	static constexpr Beat Zero() { return { 0, 0 }; }
 	static constexpr Beat FromBeats(i64 beats) { return { beats, 0 }; }
 	static constexpr Beat FromBars(i32 bars, i32 beatsPerBar = 4) { return FromBeats(i64(bars) * beatsPerBar); }
-	static Beat Fraction(i64 numerator, i64 denominator);
-	static Beat FromTicks(i32 ticks) { return Fraction(ticks, LegacyTicksPerBeat); }
+	static Beat FromFraction(i64 numerator, i64 denominator);
+	static Beat FromTicks(i32 ticks) { return FromFraction(ticks, LegacyTicksPerBeat); }
 	static Beat FromBeatsFraction(f64 value);
 	static constexpr Beat OpenEnd() { return { 1, -1 }; }
 	constexpr bool IsOpenEnd() const { return DenMinusOne == -1; }
 	constexpr bool IsLarge() const { return DenMinusOne == -2; }
 	f64 BeatsFraction() const;
-	std::string ToString() const;
+	std::string ToString(b8 withWholePart = false, b8 withFractionValue = false) const;
 	static bool TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat = LegacyTicksPerBeat);
 	// The normalized components are available directly for small fractions only.
 	constexpr i64 Numerator() const { assert(DenMinusOne >= 0); return Num; }
@@ -35,9 +35,19 @@ struct Beat
 	bool operator>=(Beat other) const { return !(*this < other); }
 	Beat operator+(Beat other) const;
 	Beat operator-(Beat other) const;
+
 	Beat operator*(i64 factor) const;
 	Beat operator/(i64 divisor) const;
-	Beat Ratio(Beat other) const;
+	// ensure the integer version is called
+	template <typename I, typename = std::enable_if_t<std::is_integral_v<I> && !expect_type_v<I, i64>>>
+	Beat operator*(I factor) const { return *this * i64{ factor }; }
+	template <typename I, typename = std::enable_if_t<std::is_integral_v<I> && !expect_type_v<I, i64>>>
+	Beat operator/(I divisor) const { return *this / i64{ divisor }; }
+	// can lost precision; prevent being implicitly called
+	Beat operator*(f64 factor) const = delete;
+	Beat operator/(f64 divisor) const = delete;
+
+	Beat RatioTo(Beat other) const;
 	i32 operator/(Beat other) const;
 	Beat operator%(Beat other) const;
 	Beat& operator+=(Beat other) { return *this = *this + other; }
@@ -56,21 +66,42 @@ static_assert(std::is_trivially_copyable_v<Beat>);
 
 inline Beat abs(Beat beat) { return beat < Beat::Zero() ? -beat : beat; }
 inline Beat operator*(i64 v, Beat beat) { return beat * v; }
-// Least common multiple of reduced slot denominators. On string size overflow, return zero and the exact count.
-size_t RequiredSlots(const std::vector<Beat>& positions, std::string& exact);
+// Least common multiple of reduced subdivision denominators. On string size overflow, return zero and the exact count.
+size_t MinSubdivisions(const std::vector<Beat>& positions, std::string& exact);
 
-Beat FloorBeatToGrid(Beat beat, Beat grid);
-Beat RoundBeatToGrid(Beat beat, Beat grid);
-Beat CeilBeatToGrid(Beat beat, Beat grid);
+std::tuple<Beat, i64> FloorBeatToGridWithIdx(Beat beat, Beat grid);
+std::tuple<Beat, i64> RoundBeatToGridWithIdx(Beat beat, Beat grid);
+std::tuple<Beat, i64> CeilBeatToGridWithIdx(Beat beat, Beat grid);
+
+inline Beat IdxGridToBeat(i64 idxGrid, Beat grid) { return idxGrid * grid; }
+inline Beat FloorBeatToGrid(Beat beat, Beat grid) { return std::get<Beat>(FloorBeatToGridWithIdx(beat, grid)); }
+inline Beat RoundBeatToGrid(Beat beat, Beat grid) { return std::get<Beat>(RoundBeatToGridWithIdx(beat, grid)); }
+inline Beat CeilBeatToGrid(Beat beat, Beat grid) { return std::get<Beat>(CeilBeatToGridWithIdx(beat, grid)); }
 
 // This is a UI limit, independent of the precision of imported or edited beats.
 constexpr i32 MaxGridBarDivision = 40320;
 constexpr b8 IsValidGridBarDivision(i32 division) { return division >= 1 && division <= MaxGridBarDivision; }
-inline Beat GetGridBeatSnap(i32 gridBarDivision) { return Beat::Fraction(4, std::clamp(gridBarDivision, 1, MaxGridBarDivision)); }
-constexpr b8 IsTupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 3 == 0); }
-constexpr b8 IsQuintupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 5 == 0); }
-constexpr b8 IsSeptupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 7 == 0); }
-constexpr b8 IsNonupletBarDivision(i32 gridBarDivision) { return (gridBarDivision % 9 == 0); }
+inline Beat GetGridBeatSnap(i32 gridBarDivision) { return Beat::FromFraction(4, std::clamp(gridBarDivision, 1, MaxGridBarDivision)); }
+
+constexpr i64 GetBarDivision(i64 gridBarNumerator, i64 gridBarDenorminator)
+{
+	if (gridBarDenorminator < 0)
+		gridBarDenorminator = -gridBarDenorminator;
+	const auto gcd = std::gcd(gridBarNumerator, gridBarDenorminator);
+	return gcd ? gridBarDenorminator / gcd : gridBarDenorminator;
+}
+
+constexpr b8 IsWholeBarDivision(i64 gridBarDivision) { return (gridBarDivision == 1); }
+constexpr b8 IsWholeBarDivision(i64 gridBarNumerator, i64 gridBarDenorminator) { return GetBarDivision(gridBarNumerator, gridBarDenorminator) == 1; }
+b8 IsWholeBarDivision(Beat beat);
+
+template <i64 N>
+constexpr b8 IsTupletBarDivision(i64 gridBarDivision) { return (gridBarDivision % N == 0); }
+template <i64 N>
+constexpr b8 IsTupletBarDivision(i64 gridBarNumerator, i64 gridBarDenorminator) { return GetBarDivision(gridBarNumerator, gridBarDenorminator) % N == 0; }
+b8 IsTupletBarDivision(Beat beat, i64 n);
+template <i64 N>
+constexpr b8 IsTupletBarDivision(Beat beat) { return IsTupletBarDivision(beat, N); }
 
 struct Tempo
 {
@@ -90,10 +121,11 @@ struct TimeSignature
 
 	constexpr TimeSignature() = default;
 	constexpr TimeSignature(i32 numerator, i32 denominator) : Numerator(numerator), Denominator(denominator) {}
+	static TimeSignature FromDuration(Beat beats, i32 sign = 1);
 
 	constexpr i32 GetBeatsPerBar() const { return Numerator; }
-	Beat GetDurationPerBeat() const { return Beat::Fraction(4, Denominator); }
-	Beat GetDurationPerBar() const { return Beat::Fraction(4LL * Numerator, Denominator); }
+	Beat GetDurationPerBeat() const { return Beat::FromFraction(4, Denominator); }
+	Beat GetDurationPerBar() const { return Beat::FromFraction(4LL * Numerator, Denominator); }
 
 	constexpr size_t size() const { return 2; }
 	constexpr i32* data() { return &Numerator; }
@@ -172,9 +204,12 @@ struct TimeSignature
 template <typename T, std::enable_if_t<!expect_type_v<T, TimeSignature>, bool> = true>
 constexpr auto operator*(T&& v, TimeSignature signature) { return signature * v; }
 constexpr b8 IsTimeSignatureSupported(TimeSignature v) { return v.Numerator != 0 && v.Numerator != I32Min && v.Denominator != 0 && v.Denominator != I32Min; }
-TimeSignature SignatureFromDuration(Beat beats, i32 sign = 1);
 constexpr TimeSignature MinAbsSafeTimeSignature = { 1, MaxGridBarDivision };
 constexpr TimeSignature SafetyCheckTimeSignature(TimeSignature v) { return (Sign(v) < 0) ? TimeSignature(ClampTop(v, -MinAbsSafeTimeSignature)) : TimeSignature(ClampBot(v, MinAbsSafeTimeSignature)); }
+
+constexpr b8 IsWholeBarDivision(TimeSignature gridBarSignature) { return gridBarSignature.GetSimplified().Denominator == 1; }
+template <i32 N>
+constexpr b8 IsTupletBarDivision(TimeSignature gridBarSignature) { return gridBarSignature.GetSimplified().Denominator % N == 0; }
 
 // NOTE: Defined within PeepoDrumKit for making the Get/SetBeat() and other access functions accessible
 namespace PeepoDrumKit {
@@ -200,11 +235,14 @@ namespace PeepoDrumKit {
 
 	struct TimeSignatureChange
 	{
-		constexpr TimeSignatureChange() = default;
-		constexpr TimeSignatureChange(Beat beat, TimeSignature signature) : Beat(beat), Signature(signature) {}
+		TimeSignatureChange() = default;
+		TimeSignatureChange(Beat beat, TimeSignature signature, std::string strSignature = "")
+			: Beat(beat), Signature(signature), StrSignature(strSignature)
+		{ }
 
 		Beat Beat = {};
 		TimeSignature Signature = {};
+		std::string StrSignature = {};
 		b8 IsSelected = false;
 	};
 }
@@ -225,15 +263,6 @@ using PeepoDrumKit::HiSpeedChange;
 using PeepoDrumKit::TimeSignatureChange;
 
 template <typename T>
-struct BeatSortedForwardIterator
-{
-	size_t LastIndex = 0;
-
-	const T* Next(const std::vector<T>& sortedList, Beat nextBeat);
-	inline T* Next(std::vector<T>& sortedList, Beat nextBeat) { return const_cast<T*>(Next(std::as_const(sortedList), nextBeat)); }
-};
-
-template <typename T>
 struct BeatSortedList
 {
 	using value_type = T;
@@ -241,11 +270,15 @@ struct BeatSortedList
 	std::vector<T> Sorted;
 
 public:
-	using HeadAtAfterType = std::tuple<typename std::vector<T>::const_iterator, typename std::vector<T>::const_iterator, typename std::vector<T>::const_iterator>;
-	HeadAtAfterType GetHeadAtAfter(Beat beat) const;
+	using const_iterator = typename std::vector<T>::const_iterator;
+	using HeadAtAfterType = std::tuple<const_iterator, const_iterator, const_iterator>;
+	HeadAtAfterType GetHeadAtAfter(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt) const;
 
-	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> T* TryFindNearestFromBeat(Beat beat);
-	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> const T* TryFindNearestFromBeat(Beat beat) const;
+	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> T* TryFindNearestFromBeat(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt)
+	{
+		return const_cast<T*>(static_cast<const BeatSortedList<T>*>(this)->TryFindNearestFromBeat<UseBefore, UseExact, UseAfter, PreferLatest>(beat, start, end));
+	}
+	template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest = false> const T* TryFindNearestFromBeat(Beat beat, std::optional<const_iterator> start = std::nullopt, std::optional<const_iterator> end = std::nullopt) const;
 
 	template <b8 Inclusive = true, b8 PreferLatest = true>
 	T* TryFindLastAtBeat(Beat beat) { return TryFindNearestFromBeat<true, Inclusive, false, PreferLatest>(beat); }
@@ -297,23 +330,37 @@ public:
 	inline const T& operator[](size_t index) const { return Sorted[index]; }
 };
 
-struct TempoMapAccelerationStructure
+template <typename T>
+struct BeatSortedForwardIterator
+{
+	size_t LastIndex = 0;
+
+	const T* Next(const BeatSortedList<T>& sortedList, Beat nextBeat);
+	inline T* Next(BeatSortedList<T>& sortedList, Beat nextBeat) { return const_cast<T*>(Next(std::as_const(sortedList), nextBeat)); }
+};
+
+struct TempoMapAccessor
 {
 	// One anchor per distinct change beat. The last segment is open-ended.
 	struct Segment
 	{
 		Beat Start;
 		Time StartTime;
-		Complex Scroll;
-		f64 SecondsPerBeat;
-		Complex ScrollPerBeat;
+		ComplexF64 StartHBScrollBeat;
+		Time TimePerBeat;
+		ComplexF64 HBScrollBeatPerSec;
+
+		Time BeatToTime(Beat beat) const;
+		Beat TimeToBeat(Time time) const;
+		ComplexF64 ToHBScrollBeat(Beat beat, Time time) const;
 	};
 	std::vector<Segment> Segments;
-	std::vector<size_t> DirectionStarts;
-	const Segment& AtBeat(Beat beat) const;
-	Time ConvertBeatToTimeUsingLookupTableIndexing(Beat beat) const;
-	Beat ConvertTimeToBeatUsingLookupTableBinarySearch(Time time, bool truncTo0 = false) const;
-	Complex ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(Beat beat, Time time) const;
+	std::vector<size_t> TimeDirectionStarts;
+	std::tuple<const Segment&, const Segment*> SegmentAtAndAfter(Beat beat) const; // returns { first, nullptr } before first
+	const Segment& SegmentAt(Beat beat) const { return std::get<0>(SegmentAtAndAfter(beat)); }
+	Time BeatToTime(Beat beat) const;
+	Beat TimeToBeat(Time time, bool truncTo0 = false) const;
+	ComplexF64 ToHBScrollBeat(Beat beat, Time time) const;
 
 	void Rebuild(const TempoChange* tempoChanges, size_t tempoCount, const HiSpeedChange* hiSpeedChanges, size_t hiSpeedCount, const TimeSignatureChange* signatureChanges, size_t signatureCount);
 };
@@ -333,35 +380,39 @@ struct SortedTempoMap
 	SortedTempoChangesList Tempo;
 	SortedHiSpeedChangesList HiSpeed;
 	SortedSignatureChangesList Signature;
-	TempoMapAccelerationStructure AccelerationStructure;
+	TempoMapAccessor Accessor;
 
 public:
-	inline SortedTempoMap() { RebuildAccelerationStructure(); }
+	inline SortedTempoMap() { RebuildAccessor(); }
 
 	// NOTE: Must manually be called every time a TempoChange has been edited otherwise Beat <-> Time conversions will be incorrect
-	inline void RebuildAccelerationStructure() { AccelerationStructure.Rebuild(Tempo.data(), Tempo.size(), HiSpeed.data(), HiSpeed.size(), Signature.data(), Signature.size()); }
-	inline Time BeatToTime(Beat beat) const { return AccelerationStructure.ConvertBeatToTimeUsingLookupTableIndexing(beat); }
+	inline void RebuildAccessor() { Accessor.Rebuild(Tempo.data(), Tempo.size(), HiSpeed.data(), HiSpeed.size(), Signature.data(), Signature.size()); }
+	inline Time BeatToTime(Beat beat) const { return Accessor.BeatToTime(beat); }
 	inline Beat TimeToBeat(Time time) const { return TimeToBeat(time, false); }
-	inline Beat TimeToBeat(Time time, bool truncTo0) const { return AccelerationStructure.ConvertTimeToBeatUsingLookupTableBinarySearch(time, truncTo0); }
-	inline Complex BeatAndTimeToHBScrollBeatTick(Beat beat, Time time) const { return AccelerationStructure.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(beat, time); }
+	inline Beat TimeToBeat(Time time, bool truncTo0) const { return Accessor.TimeToBeat(time, truncTo0); }
+	inline ComplexF64 ToHBScrollBeat(Beat beat, Time time) const { return Accessor.ToHBScrollBeat(beat, time); }
 
 	struct ForEachBeatBarData { TimeSignature Signature; Beat Beat; i32 BarIndex; b8 IsBar; };
+
+	// `ControlFlow::ContinueFromNext` goes to the next bar
 	template <typename Func>
-	inline void ForEachBeatBar(Func perBeatBarFunc) const
+	inline ControlFlow ForEachBeatBar(Func perBeatBarFunc) const
 	{
 		BeatSortedForwardIterator<TimeSignatureChange> signatureChangeIt {};
 		Beat beatIt = {};
 
 		for (i32 barIndex = 0; /*barIndex < MAX_BAR_COUNT*/; barIndex++)
 		{
-			const TimeSignatureChange* thisChange = signatureChangeIt.Next(Signature.Sorted, beatIt);
+			const TimeSignatureChange* thisChange = signatureChangeIt.Next(Signature, beatIt);
 			TimeSignature thisSignature = (thisChange == nullptr) ? FallbackTimeSignature : thisChange->Signature;
 			if (!IsTimeSignatureSupported(thisSignature)) thisSignature = FallbackTimeSignature;
 
 			const Beat durationPerBar = abs(thisSignature.GetDurationPerBar());
-			if (auto flow = perBeatBarFunc(ForEachBeatBarData{ thisSignature, beatIt, barIndex, true }); flow == ControlFlow::Break) {
-				return;
-			} else if (flow == ControlFlow::Continue) {
+			if (auto flow = perBeatBarFunc(ForEachBeatBarData{ thisSignature, beatIt, barIndex, true }); flow == ControlFlow::Return) {
+				return ControlFlow::Return;
+			} else if (flow == ControlFlow::Break) {
+				break;
+			} else if (flow == ControlFlow::ContinueFromNext) {
 				beatIt += durationPerBar;
 				continue;
 			}
@@ -372,54 +423,41 @@ public:
 			for (i32 beatIndexWithinBar = 1; beatIndexWithinBar < beatsPerBar; beatIndexWithinBar++)
 			{
 				beatWithinBar += durationPerBeat;
-				if (perBeatBarFunc(ForEachBeatBarData { thisSignature, beatWithinBar, barIndex, false }) == ControlFlow::Break)
-					return;
+				if (auto flow = perBeatBarFunc(ForEachBeatBarData{ thisSignature, beatWithinBar, barIndex, false }); flow == ControlFlow::Return)
+					return ControlFlow::Return;
+				else if (flow == ControlFlow::ContinueFromNext)
+					break;
+				else if (flow == ControlFlow::Break)
+					return ControlFlow::Fallthrough;
 			}
 			beatIt += durationPerBar;
 		}
+		return ControlFlow::Fallthrough;
 	}
 };
 
 template <typename T>
-inline const T* BeatSortedForwardIterator<T>::Next(const std::vector<T>& sortedList, Beat nextBeat)
-{
-	const T* next = nullptr;
-	for (size_t i = LastIndex; i < sortedList.size(); i++)
-	{
-		if (Beat beat = GetBeat(sortedList[i]); beat <= nextBeat)
-			next = &sortedList[i];
-		else if (beat > nextBeat)
-			break;
-	}
-	if (next != nullptr)
-		LastIndex = ArrayItToIndex(next, &sortedList[0]);
-	return next;
-}
-
-template <typename T>
-typename BeatSortedList<T>::HeadAtAfterType BeatSortedList<T>::GetHeadAtAfter(Beat beat) const
+typename BeatSortedList<T>::HeadAtAfterType BeatSortedList<T>::GetHeadAtAfter(Beat beat, std::optional<typename std::vector<T>::const_iterator> start, std::optional<typename std::vector<T>::const_iterator> end) const
 {
 	// binary search
-	auto head = std::begin(Sorted);
-	if (head == Sorted.end()) // empty
+	if (!start.has_value())
+		start = std::begin(Sorted);
+	if (!end.has_value())
+		end = std::end(Sorted);
+	auto head = start.value();
+	if (head == end.value()) // empty
 		return { head, head, head };
 	T target = *head; // copy to ensure a valid value
 	SetBeat(beat, target);
-	auto [atOrAfter, after] = std::equal_range(head, std::end(Sorted), target, [](const T& lhs, const T& rhs) { return GetBeat(lhs) < GetBeat(rhs); });
+	auto [atOrAfter, after] = std::equal_range(head, end.value(), target, [](const T& lhs, const T& rhs) { return GetBeat(lhs) < GetBeat(rhs); });
 	return { head, atOrAfter, after };
 }
 
 template <typename T> template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest>
-T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat)
-{
-	return const_cast<T*>(static_cast<const BeatSortedList<T>*>(this)->TryFindNearestFromBeat<UseBefore, UseExact, UseAfter, PreferLatest>(beat));
-}
-
-template <typename T> template <b8 UseBefore, b8 UseExact, b8 UseAfter, b8 PreferLatest>
-const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
+const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat, std::optional<typename std::vector<T>::const_iterator> start, std::optional<typename std::vector<T>::const_iterator> end) const
 {
 	// binary search
-	auto [head, atOrAfter, after] = GetHeadAtAfter(beat);
+	auto [head, atOrAfter, after] = GetHeadAtAfter(beat, start, end);
 
 	if constexpr (UseExact) {
 		if (atOrAfter != after) { // found exact
@@ -437,8 +475,9 @@ const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
 		if (atOrAfter != head) { // before-element exists
 			if constexpr (PreferLatest) {
 				ptrBefore = std::addressof(*(atOrAfter - 1));
-			} else { // first at the beat of before-element
-				auto [headBefore, atOrAfterBefore, afterBefore] = GetHeadAtAfter(GetBeat(*(atOrAfter - 1)));
+			}
+			else { // first at the beat of before-element
+				auto [headBefore, atOrAfterBefore, afterBefore] = GetHeadAtAfter(GetBeat(*(atOrAfter - 1)), start, end);
 				ptrBefore = std::addressof(*atOrAfterBefore);
 			}
 		}
@@ -450,7 +489,7 @@ const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
 	if constexpr (UseAfter) {
 		if (after != std::cend(Sorted)) { // after-element exists
 			if constexpr (PreferLatest) { // last at the beat of after-element
-				auto [headAfter, atOrAfterAfter, afterAfter] = GetHeadAtAfter(GetBeat(after));
+				auto [headAfter, atOrAfterAfter, afterAfter] = GetHeadAtAfter(GetBeat(after), start, end);
 				ptrAfter = std::addressof(*(afterAfter - 1));
 			} else {
 				ptrAfter = std::addressof(*after);
@@ -475,6 +514,26 @@ const T* BeatSortedList<T>::TryFindNearestFromBeat(Beat beat) const
 		return ptrAfter;
 	else
 		return ptrBefore;
+}
+
+template <typename T>
+inline const T* BeatSortedForwardIterator<T>::Next(const BeatSortedList<T>& sortedList, Beat nextBeat)
+{
+	const T* next = nullptr;
+	size_t tries = sortedList.size(); // ensure O(log(n)) steps
+	for (size_t i = LastIndex; i < sortedList.size() && (tries >>= 1); i++)
+	{
+		if (Beat beat = GetBeat(sortedList[i]); beat <= nextBeat)
+			next = &sortedList[i];
+		else if (beat > nextBeat)
+			break;
+	}
+	if (!tries)
+		next = sortedList.TryFindNearestFromBeat<true, true, false, true>(nextBeat, std::begin(sortedList.Sorted) + LastIndex);
+
+	if (next != nullptr)
+		LastIndex = ArrayItToIndex(next, &sortedList[0]);
+	return next;
 }
 
 // overlapping contacting edge:

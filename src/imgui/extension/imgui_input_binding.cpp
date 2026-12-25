@@ -213,12 +213,18 @@ static constexpr cstr ImGuiMouseButtonToCString(ImGuiMouseButton button)
 	return "";
 }
 
+// Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the key mod
 template <typename Func>
-static constexpr void ForEachImGuiKeyInKeyModFlags(ImGuiKeyChord modifiers, Func func)
+static constexpr ControlFlow ForEachImGuiKeyInKeyModFlags(ImGuiKeyChord modifiers, Func func)
 {
-	if (modifiers & ImGuiMod_Ctrl) func(ImGuiMod_Ctrl);
-	if (modifiers & ImGuiMod_Shift) func(ImGuiMod_Shift);
-	if (modifiers & ImGuiMod_Alt) func(ImGuiMod_Alt);
+	for (auto mod : { ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiMod_Alt }) {
+		if (modifiers & mod) {
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(func, mod);
+			if (flow >= ControlFlow::Break)
+				return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
+		}
+	}
+	return ControlFlow::Fallthrough;
 }
 
 InputFormatBuffer ToShortcutString(ImGuiKey key)

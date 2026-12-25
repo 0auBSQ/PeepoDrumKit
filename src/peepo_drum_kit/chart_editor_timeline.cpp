@@ -74,8 +74,11 @@ namespace PeepoDrumKit
 				{ "Timeline Horizontal Row Line", &TimelineHorizontalRowLineColor },
 				{ "Grid Bar Line", &TimelineGridBarLineColor },
 				{ "Grid Beat Line", &TimelineGridBeatLineColor },
-				{ "Grid Snap Line", &TimelineGridSnapLineColor },
-				{ "Grid Snap Line (Tuplet)", &TimelineGridSnapTupletLineColor },
+				{ "Grid Snap Line (2-Tuplet)", &TimelineGridSnapLineColor },
+				{ "Grid Snap Line (3-Tuplet)", &TimelineGridSnapTupletLineColor },
+				{ "Grid Snap Line (5-Tuplet)",& TimelineGridSnapQuintupletLineColor },
+				{ "Grid Snap Line (7-Tuplet)",& TimelineGridSnapSeptupletLineColor },
+				{ "Grid Snap Line (Higher Tuplet)",& TimelineGridSnapHigherTupletLineColor },
 				NamedColorU32Pointer {},
 				{ "Box-Selection Background", &TimelineBoxSelectionBackgroundColor },
 				{ "Box-Selection Border", &TimelineBoxSelectionBorderColor },
@@ -311,14 +314,49 @@ namespace PeepoDrumKit
 			: Camera(camera), RowHeight(GuiScale(TimelineRowHeight) * camera.ZoomCurrent.y),
 			  NotesHeight(GuiScale(TimelineRowHeightNotes) * camera.ZoomCurrent.y) {}
 
+		// Calculate row count by type at compile-time
+		struct RowHeightFactors {
+			i32 Rows, Notes;
+			constexpr f32 GetHeight(f32 rowHeight, f32 notesHeight) const { return Rows * rowHeight + Notes * notesHeight; }
+		};
+
+		static constexpr RowHeightFactors GetRowHeightFactors(TimelineRowType type)
+		{
+			if (IsTimelineRowNotImplemented(type)) return { 0, 0 }; // no points to show as there are many rows needed to be added
+			if (type == TimelineRowType::Notes_Normal) return { 0, 1 };
+			return RowHeightFactors{ 1, 0 };
+		}
+
+		template <TimelineRowType... RowTypes>
+		static constexpr RowHeightFactors GetTotalRowHeightFactors(enum_sequence<TimelineRowType, RowTypes...>)
+		{
+			return {
+				ForceConsteval<(0 + ... + GetRowHeightFactors(RowTypes).Rows)>,
+				ForceConsteval<(0 + ... + GetRowHeightFactors(RowTypes).Notes)> };
+		}
+		template <TimelineRowType From = TimelineRowType(0), TimelineRowType Limit = TimelineRowType::Count>
+		static constexpr RowHeightFactors GetTotalRowHeightFactors() { return GetTotalRowHeightFactors(make_enum_sequence<TimelineRowType, From, Limit>{}); }
+
+		constexpr f32 GetRowHeight(TimelineRowType rowType) const { return GetRowHeightFactors(rowType).GetHeight(RowHeight, NotesHeight); }
+		template <TimelineRowType From = TimelineRowType(0), TimelineRowType Limit = TimelineRowType::Count>
+		constexpr f32 GetTotalRowHeight() { return GetTotalRowHeightFactors<From, Limit>().GetHeight(RowHeight, NotesHeight); }
+
 		const TimelineCamera& Camera;
 		f32 RowHeight, NotesHeight;
-		f32 PinnedHeight = (PinnedRowCount - 1) * RowHeight + NotesHeight;
-		f32 ScrollingHeight = (EnumCount<TimelineRowType> - PinnedRowCount) * RowHeight;
+		f32 TotalRowHeight = GetTotalRowHeight();
+		f32 ScrollingHeight = GetTotalRowHeight<TimelineRowType(PinnedRowCount)>();
+		f32 PinnedHeight = TotalRowHeight - ScrollingHeight;
 
-		f32 MaxScroll(f32 contentHeight) const
+		// maximum scroll amount
+		constexpr f32 MaxScrollOffScreen(f32 contentHeight) const
 		{
-			return contentHeight > PinnedHeight ? Max(0.0f, ScrollingHeight - (contentHeight - PinnedHeight)) : 0.0f;
+			return Max(0.0f, ScrollingHeight - Max(0.0f, contentHeight - PinnedHeight));
+		}
+
+		// interactable maximum scroll amount, disable scroll if scroll area is off-screen
+		constexpr f32 MaxScroll(f32 contentHeight) const
+		{
+			return contentHeight > PinnedHeight ? MaxScrollOffScreen(contentHeight) : 0.0f;
 		}
 
 		// A selection can start in either section and cross the divider while scrolling.
@@ -351,22 +389,28 @@ namespace PeepoDrumKit
 		b8 IsVisible() const { return ClipTop < ClipBottom && LocalY < ClipBottom && LocalY + LocalHeight > ClipTop; }
 	};
 
+	// Both `ControlFlow::Fallthough` & `ControlFlow::ContinueFromNext` go the the next list
 	template <typename Func>
-	static void ForEachTimelineRow(const ChartTimeline& timeline, Func perRowFunc)
+	static ControlFlow ForEachTimelineRow(const ChartTimeline& timeline, Func perRowFunc)
 	{
 		const TimelineRowLayout layout(timeline.Camera);
 		const f32 contentHeight = timeline.Regions.Content.GetHeight();
 		f32 top = 0.0f;
 		for (TimelineRowType rowType = {}; rowType < TimelineRowType::Count; IncrementEnum(rowType))
 		{
+			const f32 height = layout.GetRowHeight(rowType); // hidden rows
+			if (height == 0)
+				continue;
 			const b8 pinned = rowType <= TimelineRowLayout::LastPinnedRow;
 			const f32 localY = pinned ? top : top - timeline.Camera.PositionCurrent.y;
-			const f32 height = rowType == TimelineRowType::Notes_Normal ? layout.NotesHeight : layout.RowHeight;
 			const f32 clipTop = pinned ? 0.0f : layout.PinnedHeight;
 			const f32 clipBottom = pinned ? Min(layout.PinnedHeight, contentHeight) : contentHeight;
-			perRowFunc(ForEachRowData { rowType, localY, height, clipTop, clipBottom, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perRowFunc, ForEachRowData { rowType, localY, height, clipTop, clipBottom, UI_StrRuntime(TimelineRowTypeNames[EnumToIndex(rowType)]) });
+			if (flow >= ControlFlow::Break)
+				return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 			top += height;
 		}
+		return ControlFlow::Fallthrough;
 	}
 
 	template <typename Func>
@@ -375,7 +419,7 @@ namespace PeepoDrumKit
 		ForEachTimelineRow(timeline, [&](const ForEachRowData& row)
 		{
 			if (!row.IsVisible())
-				return;
+				return ControlFlow::Fallthrough;
 
 			// Clip ImGui input as well as drawing so sidebar controls can't cover the pinned labels.
 			Gui::PushClipRect(region.TL + vec2(0.0f, row.ClipTop), vec2(region.BR.x, region.TL.y + row.ClipBottom), true);
@@ -384,8 +428,10 @@ namespace PeepoDrumKit
 				Gui::GetWindowDrawList()->AddRectFilled(vec2(region.TL.x, y - 3.0f), vec2(region.BR.x, y), IM_COL32(160, 160, 160, 80));
 			else
 				Gui::GetWindowDrawList()->AddLine(vec2(region.TL.x, y), vec2(region.BR.x, y), separatorColor);
-			drawRow(row);
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(drawRow, row);
 			Gui::PopClipRect();
+
+			return flow;
 		});
 	}
 
@@ -395,8 +441,8 @@ namespace PeepoDrumKit
 		if (!it.IsBar || abs(it.Signature.GetBeatsPerBar()) <= 1)
 			return {};
 		const Beat end = it.Beat + abs(it.Signature.GetDurationPerBar());
-		const auto& timing = map.AccelerationStructure;
-		if (&timing.AtBeat(it.Beat) != &timing.AtBeat(end))
+		const auto& timing = map.Accessor;
+		if (&timing.SegmentAt(it.Beat) != &timing.SegmentAt(end))
 			return {};
 		return map.BeatToTime(end);
 	}
@@ -410,13 +456,15 @@ namespace PeepoDrumKit
 		b8 IsEndOfChart;
 	};
 
+	// topmost loop is the `ForEachBeatBar` call
+	// `ControlFlow::ContinueFromNext` goes to the next bar
 	template <typename Func>
-	static void ForEachTimelineVisibleGridLine(ChartTimeline& timeline, ChartContext& context, Time visibleTimeOverdraw, Func perGridFunc)
+	static ControlFlow ForEachTimelineVisibleGridLine(ChartTimeline& timeline, ChartContext& context, Time visibleTimeOverdraw, Func perGridFunc)
 	{
 		// TODO: Rewrite all of this to correctly handle tempo map changes and take GuiScaleFactor text size into account
 		/* // TEMP: */ static constexpr Time GridTimeStep = Time::FromSec(1.0);
 		if (GridTimeStep.Seconds <= 0.0)
-			return;
+			return ControlFlow::Fallthrough;
 
 		// TODO: Not too sure about the exact values here, these just came from randomly trying out numbers until it looked about right
 		const f32 minAllowedSpacing = GuiScale(128.0f);
@@ -439,19 +487,22 @@ namespace PeepoDrumKit
 
 		const CourseBeatRange range = context.GetUsedBeatRangeFast();
 		const auto& tempoMap = context.ChartSelectedCourse->TempoMap;
-		tempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
+		return tempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
 			const Time timeIt = tempoMap.BeatToTime(it.Beat);
 			const bool pastEnd = !range.Contains(it.Beat);
 
 			if ((gridLineIndex++ % gridLineModToSkip) == 0)
 			{
-				if (timeIt >= minMaxVisibleTime.Min && timeIt <= minMaxVisibleTime.Max)
-					perGridFunc(ForEachGridLineData { timeIt, it.BarIndex, it.IsBar, it.Beat, pastEnd });
+				if (timeIt >= minMaxVisibleTime.Min && timeIt <= minMaxVisibleTime.Max) {
+					auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perGridFunc, ForEachGridLineData{ timeIt, it.BarIndex, it.IsBar, it.Beat, pastEnd });
+					if (flow != ControlFlow::Fallthrough)
+						return flow;
+				}
 			}
 
 			if (timeIt >= minMaxVisibleTime.Max || (it.IsBar && pastEnd))
-				return ControlFlow::Break;
+				return ControlFlow::Return;
 
 			// Skip the interior of offscreen bars and beats spaced less than a pixel apart.
 			if (const auto endTime = UniformBarEndTime(tempoMap, it))
@@ -461,7 +512,7 @@ namespace PeepoDrumKit
 				if (Max(timeIt, *endTime) < minMaxVisibleTime.Min || spacing < timeline.Camera.TimePerScreenPixel().Seconds)
 				{
 					gridLineIndex += beatsPerBar - 1;
-					return ControlFlow::Continue;
+					return ControlFlow::ContinueFromNext;
 				}
 			}
 			return ControlFlow::Fallthrough;
@@ -763,7 +814,7 @@ namespace PeepoDrumKit
 		// parallax effect
 		const Rect contentRect = timeline.Regions.Content;
 		const f32 drawHeight = contentRect.GetHeight();
-		const f32 scrollYRange = TimelineRowLayout(timeline.Camera).MaxScroll(drawHeight);
+		const f32 scrollYRange = TimelineRowLayout(timeline.Camera).MaxScrollOffScreen(drawHeight);
 		const f32 shiftAmount = std::min(drawHeight / 4, scrollYRange / 4);
 		f32 drawOffsetY = (drawHeight - drawHeight) / 2;
 		if (scrollYRange > 0)
@@ -807,14 +858,46 @@ namespace PeepoDrumKit
 		Beat CursorBeatOnPlaybackStart;
 	};
 
-	template <typename T, TimelineRowType RowType>
-	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list)
+	template <typename... Ts>
+	constexpr u32 GetGridColorHex(Ts&&... args)
+	{
+		return IsWholeBarDivision(args...) ? TimelineGridSnapLineColor
+			: IsTupletBarDivision<7>(args...) ? TimelineGridSnapSeptupletLineColor
+			: IsTupletBarDivision<5>(args...) ? TimelineGridSnapQuintupletLineColor
+			: IsTupletBarDivision<3>(args...) ? TimelineGridSnapTupletLineColor
+			: IsTupletBarDivision<2>(args...) ? TimelineGridSnapLineColor
+			: TimelineGridSnapHigherTupletLineColor;
+	}
+
+	template <TimelineRowType RowType, typename T = GenericListItemType<TimelineRowToGenericList(RowType)>>
+	static void DrawTimelineContentItemRowT(DrawTimelineContentItemRowParam param, const ForEachRowData& rowIt, const BeatSortedList<T>& list, std::set<Beat>& drawnItemGridBeats)
 	{
 		ChartTimeline& timeline = param.Timeline;
 		ChartContext& context = param.Context;
 		ImDrawList* drawListContent = param.DrawListContent;
 		const TimelineCamera& camera = timeline.Camera;
 		const ChartTimeline::MinMaxTime visibleTime = param.VisibleTime;
+
+		// NOTE: Per-item grid line
+		const f32 gridItemLineAlpha = (1 / 3.0f) * Gui::ColorConvertU32ToFloat4(TimelineGridSnapLineColor).w;
+		const ImVec2 clipRectMinOrig = drawListContent->GetClipRectMin();
+		const ImVec2 clipRectMaxOrig = drawListContent->GetClipRectMax();
+		auto drawItemGridLineAt = [&](f32 xLocal, Beat beat, f32 alphaFactor = 1.0)
+		{
+			if (alphaFactor <= 0 || drawnItemGridBeats.find(beat) != drawnItemGridBeats.end())
+				return; // no need to draw / already drawn
+			drawnItemGridBeats.insert(beat);
+			drawListContent->ChannelsSetCurrent(0);
+			drawListContent->PopClipRect(); // un-clip from upper/lower rows
+
+			const vec2 screenSpaceTL = timeline.LocalToScreenSpace(vec2(xLocal, 0.0f));
+			const u32 gridColorHex = GetGridColorHex(beat);
+			const u32 gridSnapLineColor = Gui::ColorU32WithNewAlpha(gridColorHex, alphaFactor * gridItemLineAlpha);
+			drawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, timeline.Regions.Content.GetHeight()), gridSnapLineColor, 3.0f);
+
+			drawListContent->PushClipRect(clipRectMinOrig, clipRectMaxOrig); // re-clip into upper/lower rows
+			drawListContent->ChannelsSetCurrent(1);
+		};
 
 		// TODO: Do culling by first determining min/max visible beat times then use those to continue / break inside loop (although problematic with TimeOffset?)
 		if constexpr (std::is_same_v<T, Note>)
@@ -835,16 +918,18 @@ namespace PeepoDrumKit
 				const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 				vec2 localTR = localTL;
 				vec2 localCenterEnd = localCenter;
+				const f32 noteScaleFactor = GetTimelineNoteScaleFactor(param.IsPlayback, param.CursorTime, param.CursorBeatOnPlaybackStart, it, startTime);
 
-				const auto game = context.ChartSelectedCourse->GameTypeAt(it.BeatTime);
+				const auto game = LastEventAtOrDefault<GenericList::GameTypeChanges>(*context.ChartSelectedCourse, it.BeatTime).Type;
 				if (it.BeatDuration > Beat::Zero())
 				{
 					localTR = vec2(timeline.Camera.TimeToLocalSpaceX(endTime), rowIt.LocalY);
 					localCenterEnd = localTR + vec2(0.0f, rowIt.LocalHeight * 0.5f);
+					drawItemGridLineAt(localTR.x, it.GetEnd(), noteScaleFactor);
 					DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), it.Type, game);
 				}
 
-				const f32 noteScaleFactor = GetTimelineNoteScaleFactor(param.IsPlayback, param.CursorTime, param.CursorBeatOnPlaybackStart, it, startTime);
+				drawItemGridLineAt(localTL.x, it.GetStart(), noteScaleFactor);
 				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, it.Type, game);
 
 				if (IsBalloonNote(it.Type) || it.BalloonPopCount > 0)
@@ -881,7 +966,8 @@ namespace PeepoDrumKit
 					const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 
 					const f32 noteScaleFactor = ConvertRange(0.0f, NoteDeleteAnimationDuration, 1.0f, 0.0f, ClampBot(data.ElapsedTimeSec, 0.0f));
-					DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, data.OriginalNote.Type, context.ChartSelectedCourse->GameTypeAt(data.OriginalNote.BeatTime));
+					drawItemGridLineAt(localTL.x, data.OriginalNote.GetStart(), noteScaleFactor);
+					DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), noteScaleFactor, data.OriginalNote.Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(*context.ChartSelectedCourse, data.OriginalNote.BeatTime).Type);
 					// TODO: Also animate duration fading out or "collapsing" some other way (?)
 				}
 			}
@@ -904,7 +990,9 @@ namespace PeepoDrumKit
 				const vec2 localCenter = localTL + vec2(0.0f, rowIt.LocalHeight * 0.5f);
 				const vec2 localTR = vec2(timeline.Camera.TimeToLocalSpaceX(context.BeatToTime(maxBeat)), rowIt.LocalY);
 				const vec2 localCenterEnd = localTR + vec2(0.0f, rowIt.LocalHeight * 0.5f);
-				const auto game = context.ChartSelectedCourse->GameTypeAt(minBeatAfter);
+				const auto game = LastEventAtOrDefault<GenericList::GameTypeChanges>(*context.ChartSelectedCourse, minBeatAfter).Type;
+				drawItemGridLineAt(localTL.x, minBeatAfter, 0.7f);
+				drawItemGridLineAt(localTR.x, maxBeat, 0.7f);
 				DrawTimelineNoteDuration(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), timeline.LocalToScreenSpace(localCenterEnd), timeline.LongNotePlacement.NoteType, game, 0.7f);
 				DrawTimelineNote(context.Gfx, drawListContent, timeline.LocalToScreenSpace(localCenter), 1.0f, timeline.LongNotePlacement.NoteType, game, 0.7f);
 
@@ -924,6 +1012,8 @@ namespace PeepoDrumKit
 				static constexpr f32 margin = 1.0f;
 				const vec2 localTL = vec2(camera.TimeToLocalSpaceX(startTime), 0.0f) + vec2(0.0f, rowIt.LocalY + margin);
 				const vec2 localBR = vec2(camera.TimeToLocalSpaceX(endTime), 0.0f) + vec2(0.0f, rowIt.LocalY + rowIt.LocalHeight - (margin * 2.0f));
+				drawItemGridLineAt(localBR.x, it.GetEnd(), it.ExpansionAnimationCurrent);
+				drawItemGridLineAt(localTL.x, it.GetStart(), it.ExpansionAnimationCurrent);
 				DrawTimelineGoGoTimeBackground(drawListContent, timeline.LocalToScreenSpace(localTL) + vec2(0.0f, 2.0f), timeline.LocalToScreenSpace(localBR), it.ExpansionAnimationCurrent, it.IsSelected);
 			}
 		}
@@ -952,6 +1042,8 @@ namespace PeepoDrumKit
 
 				const f32 textHeight = Gui::GetFontSize();
 				const vec2 textPosition = timeline.LocalToScreenSpace(localSpaceCenter + vec2(4.0f, textHeight * -0.5f));
+
+				drawItemGridLineAt(localSpaceTL.x, thisLyric.BeatTime);
 
 				Gui::DisableFontPixelSnap(true);
 				{
@@ -1000,16 +1092,18 @@ namespace PeepoDrumKit
 				const vec2 textPosition1 = timeline.LocalToScreenSpace(localSpaceCenter + vec2(3.0f, textHeight * -0.5f));
 				const vec2 textPosition2 = timeline.LocalToScreenSpace(localSpaceCenter + vec2(3.0f, (textHeight + lineHeight) * -0.5f));
 
+				drawItemGridLineAt(localSpaceTL.x, GetBeat(it));
+
 				Gui::DisableFontPixelSnap(true);
 				{
 					[[maybe_unused]] char b[32]; std::string_view text; u32 lineColor = TimelineDefaultLineColor; u32 textColor = TimelineItemTextColor;
 					if constexpr (std::is_same_v<T, TempoChange>) {
-						auto signature = TimeSignatureOrDefault(context.ChartSelectedCourse->TempoMap.Signature.TryFindLastAtBeat(GetBeat(it)));
+						auto signature = LastEventAtOrDefault<GenericList::SignatureChanges>(*context.ChartSelectedCourse, GetBeat(it)).Signature;
 						text = std::string_view(b, sprintf_s(b, useCompactFormat ? "%.0f BPM" : "%g BPM", it.Tempo.BPM));
 						lineColor = (Sign(signature / it.Tempo.BPM) > 0) ? TimelineTempoChangeLineColor : TimelineTempoChangeNegativeDurationLineColor;
 					}
 					if constexpr (std::is_same_v<T, TimeSignatureChange>) {
-						auto tempo = TempoOrDefault(context.ChartSelectedCourse->TempoMap.Tempo.TryFindLastAtBeat(GetBeat(it)));
+						auto tempo = LastEventAtOrDefault<GenericList::TempoChanges>(*context.ChartSelectedCourse, GetBeat(it)).Tempo;
 						text = std::string_view(b, sprintf_s(b, "%d/%d", it.Signature.Numerator, it.Signature.Denominator));
 						lineColor = (Sign(it.Signature / tempo.BPM) > 0) ? TimelineSignatureChangeLineColor : TimelineSignatureChangeNegativeDurationLineColor;
 						textColor = IsTimeSignatureSupported(it.Signature) ? TimelineItemTextColor : TimelineItemTextColorWarning;
@@ -1128,7 +1222,7 @@ namespace PeepoDrumKit
 				screenNoteRect.BR.x += (localTailX - localHeadX);
 			}
 
-			const auto hit = GetBongoHit(note.Type, course.GameTypeAt(note.BeatTime));
+			const auto hit = GetBongoHit(note.Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, note.BeatTime).Type);
 			const u32 color = hit == BongoHit::None ? *NoteTypeToColorMap[EnumToIndex(note.Type)] : BongoHitColor(hit);
 			drawList->AddRectFilled(screenNoteRect.TL, screenNoteRect.BR, note.IsSelected ? NoteColorWhite : color);
 			// drawList->AddRect(screenNoteRect.TL, screenNoteRect.BR, NoteColorWhite, 0.0f, ImDrawFlags_None, 2.0f);
@@ -1169,7 +1263,7 @@ namespace PeepoDrumKit
 				{
 					const f32 pan = (nLanes <= 1) ? 0 : 2.0 * iLane / (nLanes - 1) - 1;
 					const Time startTime = Min(nonSmoothCursorThisFrame - noteTime, Time::Zero());
-					PlaySoundEffectTypeForNoteType(context, note.Type, course->GameTypeAt(note.BeatTime), startTime, noteTime, pan, hitIndex);
+					PlaySoundEffectTypeForNoteType(context, note.Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(*course, note.BeatTime).Type, startTime, noteTime, pan, hitIndex);
 				};
 				if (note.BeatDuration > Beat::Zero())
 				{
@@ -1243,7 +1337,7 @@ namespace PeepoDrumKit
 			context.ChartSelectedCourse->TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 			{
 				if (it.Beat >= cursorBeatEnd)
-					return ControlFlow::Break;
+					return ControlFlow::Return;
 
 				const Time beatTime = context.BeatToTime(it.Beat);
 				const Time offsetBeatTime = (beatTime - futureOffset);
@@ -1254,7 +1348,7 @@ namespace PeepoDrumKit
 					const bool atStart = !metronome.HasOnPlaybackStartTimeBeenPlayed &&
 						(beatTime - cursorTimeOnPlaybackStart).Seconds <= startTolerance && (cursorTimeOnPlaybackStart - *endTime).Seconds <= startTolerance;
 					if (!atStart && (*endTime - futureOffset < nonSmoothCursorLastFrame || offsetBeatTime >= nonSmoothCursorThisFrame))
-						return ControlFlow::Continue;
+						return ControlFlow::ContinueFromNext;
 				}
 
 				// BUG: This is definitely too lenient and easily falsely triggers 1/16th after a bar start
@@ -1264,7 +1358,7 @@ namespace PeepoDrumKit
 					metronome.HasOnPlaybackStartTimeBeenPlayed = true;
 					metronome.LastPlayedBeatTime = beatTime;
 					context.SfxVoicePool.PlaySound(it.IsBar ? SoundEffectType::MetronomeBar : SoundEffectType::MetronomeBeat);
-					return ControlFlow::Break;
+					return ControlFlow::Return;
 				}
 
 				if (offsetBeatTime >= nonSmoothCursorLastFrame && offsetBeatTime < nonSmoothCursorThisFrame)
@@ -1275,7 +1369,7 @@ namespace PeepoDrumKit
 						const Time startTime = Min((nonSmoothCursorThisFrame - beatTime), Time::Zero());
 						context.SfxVoicePool.PlaySound(it.IsBar ? SoundEffectType::MetronomeBar : SoundEffectType::MetronomeBeat, startTime);
 					}
-					return ControlFlow::Break;
+					return ControlFlow::Return;
 				}
 
 				return ControlFlow::Fallthrough;
@@ -1307,9 +1401,10 @@ namespace PeepoDrumKit
 		const TimelineRowLayout layout(Camera);
 		const f32 contentHeight = Max(0.0f, Regions.Window.GetHeight() - sidebarHeight - scrollbarXHeight);
 		const f32 maxScroll = layout.MaxScroll(contentHeight);
+		const f32 maxScrollOffScreen = layout.MaxScrollOffScreen(contentHeight);
 		const f32 scrollbarYWidth = maxScroll > 0.0f ? Gui::GetStyle().ScrollbarSize : 0.0f;
 		Camera.PositionTarget.y = Clamp(Camera.PositionTarget.y, 0.0f, maxScroll);
-		Camera.PositionCurrent.y = Clamp(Camera.PositionCurrent.y, 0.0f, maxScroll);
+		Camera.PositionCurrent.y = Clamp(Camera.PositionCurrent.y, 0.0f, maxScrollOffScreen);
 		Camera.PositionCurrentScrollBar.y = Clamp(Camera.PositionCurrentScrollBar.y, 0.0f, maxScroll);
 
 		Regions.SidebarHeader.Rect() = Rect::FromTLSize(Regions.Window.TL, vec2(sidebarWidth, sidebarHeight));
@@ -1405,9 +1500,14 @@ namespace PeepoDrumKit
 			if (note.BeatTime == cursorBeat)
 			{
 				note.ClickAnimationTimeRemaining = note.ClickAnimationTimeDuration = NoteHitAnimationDuration;
-				if (!soundHasBeenPlayed) { PlaySoundEffectTypeForNoteType(context, note.Type, context.ChartSelectedCourse->GameTypeAt(note.BeatTime)); soundHasBeenPlayed = true; }
+				if (!soundHasBeenPlayed) { PlaySoundEffectTypeForNoteType(context, note.Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(*context.ChartSelectedCourse, note.BeatTime).Type); soundHasBeenPlayed = true; }
 			}
 		}
+	}
+
+	void ChartTimeline::ScrollToCursor(ChartContext& context)
+	{
+		ScrollToTimelinePosition(Camera, Regions, context, context.GetCursorTime());
 	}
 
 	void ChartTimeline::ExecuteClipboardAction(ChartContext& context, ClipboardAction action)
@@ -1430,7 +1530,12 @@ namespace PeepoDrumKit
 				{
 				case GenericList::TempoChanges: append("Tempo", ToString(data.Tempo.Tempo.BPM)); break;
 				case GenericList::SignatureChanges:
-					append("TimeSignature", ToString(data.Signature.Signature.Numerator) + ", " + ToString(data.Signature.Signature.Denominator));
+					{
+						const auto& event = item.Value.NonTrivial.Signature;
+						const auto& signature = event.Signature;
+						const auto& strSignature = event.StrSignature;
+						append("TimeSignature", ToString(signature.Numerator) + ", " + ToString(signature.Denominator) + ", " + strSignature);
+					}
 					break;
 				case GenericList::Notes_Normal:
 				case GenericList::Notes_Expert:
@@ -1485,146 +1590,149 @@ namespace PeepoDrumKit
 					return;
 
 				const std::string_view itemType = ASCII::Trim(line.substr(0, openIndex));
-				const std::string_view itemParam = ASCII::Trim(line.substr(openIndex + sizeof('{'), (closeIndex - openIndex) - sizeof('}')));
+				const std::string_view itemParam = ASCII::TrimRight( // to kept intended trailing spaces for lyric
+					ASCII::TrimLeft(line.substr(openIndex + sizeof('{'), (closeIndex - openIndex) - sizeof('}')), 1),
+					1);
 
-				if (itemType == "Lyric")
+				Beat start{}, duration{};
+				struct { i32 I32; f32 F32; f64 F64; Complex CPX; std::string_view Str; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
+				ASCII::ForEachInCommaSeparatedList(itemParam, [&, paramIndex = 0](std::string_view vFull) mutable
+				{
+					defer{ ++paramIndex; };
+					if (paramIndex >= ArrayCount(parsedParams))
+						return ControlFlow::Return;
+
+					if (paramIndex > 0) // from ", "; to kept intended leading spaces for lyric
+						vFull = ASCII::TrimLeft(vFull, 1);
+					parsedParams[paramIndex].Str = vFull;
+					if (auto v = ASCII::Trim(vFull); !v.empty())
+					{
+						if (paramIndex == 0 || (paramIndex == 1 && (itemType == "Note" || itemType == "GoGo")))
+						{
+							valid &= Beat::TryParse(v, paramIndex == 0 ? start : duration, legacyTicks);
+							return ControlFlow::Fallthrough;
+						}
+						if (paramIndex == 1 && itemType == "Lyric") // argument can contain commas
+						{
+							parsedParams[paramIndex].Str = { vFull.data(), static_cast<size_t>(&*itemParam.end() - vFull.data())};
+							return ControlFlow::Return;
+						}
+						parsedParams[paramIndex].IsValidI32 = ASCII::TryParse(v, parsedParams[paramIndex].I32);
+						ASCII::TryParse(v, parsedParams[paramIndex].F64);
+						parsedParams[paramIndex].IsValidF32 = ASCII::TryParse(v, parsedParams[paramIndex].F32);
+						parsedParams[paramIndex].IsValidCPX = ASCII::TryParse(v, parsedParams[paramIndex].CPX);
+					}
+					return ControlFlow::Fallthrough;
+				});
+
+				if (itemType == "Tempo")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::TempoChanges;
+					auto& newItemValue = newItem.Value.POD.Tempo;
+					newItemValue = TempoChange{};
+					newItemValue.Beat = start;
+					newItemValue.Tempo.BPM = parsedParams[1].F32;
+				}
+				else if (itemType == "TimeSignature")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::SignatureChanges;
+					auto& newItemValue = newItem.Value.NonTrivial.Signature;
+					newItemValue = TimeSignatureChange{};
+					newItemValue.Beat = start;
+					newItemValue.Signature.Numerator = parsedParams[1].I32;
+					newItemValue.Signature.Denominator = parsedParams[2].I32;
+					newItemValue.StrSignature = parsedParams[3].Str;
+					valid &= IsTimeSignatureSupported(newItemValue.Signature);
+				}
+				else if (itemType == "Note")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::Notes_Normal;
+					auto& newItemValue = newItem.Value.POD.Note;
+					newItemValue = Note{};
+					newItemValue.BeatTime = start;
+					newItemValue.BeatDuration = duration;
+					newItemValue.Type = static_cast<NoteType>(parsedParams[2].I32);
+					newItemValue.BalloonPopCount = parsedParams[3].I32;
+					newItemValue.TimeOffset = Time::FromMS(parsedParams[4].F64);
+				}
+				else if (itemType == "ScrollSpeed")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollChanges;
+					auto& newItemValue = newItem.Value.POD.Scroll;
+					newItemValue = ScrollChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.ScrollSpeed = parsedParams[1].CPX;
+				}
+				else if (itemType == "BarLine")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::BarLineChanges;
+					auto& newItemValue = newItem.Value.POD.BarLine;
+					newItemValue = BarLineChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.IsVisible = (parsedParams[1].I32 != 0);
+				}
+				else if (itemType == "GoGo")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::GoGoRanges;
+					auto& newItemValue = newItem.Value.POD.GoGo;
+					newItemValue = GoGoRange{};
+					newItemValue.BeatTime = start;
+					newItemValue.BeatDuration = duration;
+				}
+				else if (itemType == "Lyric")
 				{
 					auto& newItem = out.emplace_back(); newItem.List = GenericList::Lyrics;
 					auto& newItemValue = newItem.Value.NonTrivial.Lyric;
-
-					const size_t commaIndex = itemParam.find_first_of(',');
-					if (commaIndex != std::string_view::npos)
-					{
-						const std::string_view beatSubStr = ASCII::Trim(itemParam.substr(0, commaIndex));
-						const std::string_view lyricSubStr = ASCII::Trim(itemParam.substr(commaIndex + sizeof(',')));
-
-						valid &= Beat::TryParse(beatSubStr, newItemValue.BeatTime, legacyTicks);
-						newItemValue.Lyric = lyricSubStr;
-					}
+					newItemValue = LyricChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.Lyric = parsedParams[1].Str;
 				}
-				else
+				else if (itemType == "GameType")
 				{
-					Beat start{}, duration{};
-					struct { i32 I32; f32 F32; f64 F64; Complex CPX; b8 IsValidI32, IsValidF32, IsValidCPX; } parsedParams[6] = {};
-					ASCII::ForEachInCommaSeparatedList(itemParam, [&, paramIndex = 0](std::string_view v) mutable
-					{
-						if (paramIndex < ArrayCount(parsedParams))
-						{
-							if (v = ASCII::Trim(v); !v.empty())
-							{
-								if (paramIndex == 0 || (paramIndex == 1 && (itemType == "Note" || itemType == "GoGo")))
-								{
-									valid &= Beat::TryParse(v, paramIndex == 0 ? start : duration, legacyTicks);
-									++paramIndex;
-									return;
-								}
-								parsedParams[paramIndex].IsValidI32 = ASCII::TryParse(v, parsedParams[paramIndex].I32);
-								ASCII::TryParse(v, parsedParams[paramIndex].F64);
-								parsedParams[paramIndex].IsValidF32 = ASCII::TryParse(v, parsedParams[paramIndex].F32);
-								parsedParams[paramIndex].IsValidCPX = ASCII::TryParse(v, parsedParams[paramIndex].CPX);
-							}
-						}
-						paramIndex++;
-					});
-
-					if (itemType == "Tempo")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::TempoChanges;
-						auto& newItemValue = newItem.Value.POD.Tempo;
-						newItemValue = TempoChange {};
-						newItemValue.Beat = start;
-						newItemValue.Tempo.BPM = parsedParams[1].F32;
-					}
-					else if (itemType == "TimeSignature")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::SignatureChanges;
-						auto& newItemValue = newItem.Value.POD.Signature;
-						newItemValue = TimeSignatureChange {};
-						newItemValue.Beat = start;
-						newItemValue.Signature.Numerator = parsedParams[1].I32;
-						newItemValue.Signature.Denominator = parsedParams[2].I32;
-						valid &= IsTimeSignatureSupported(newItemValue.Signature);
-					}
-					else if (itemType == "Note")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::Notes_Normal;
-						auto& newItemValue = newItem.Value.POD.Note;
-						newItemValue = Note {};
-						newItemValue.BeatTime = start;
-						newItemValue.BeatDuration = duration;
-						newItemValue.Type = static_cast<NoteType>(parsedParams[2].I32);
-						newItemValue.BalloonPopCount = parsedParams[3].I32;
-						newItemValue.TimeOffset = Time::FromMS(parsedParams[4].F64);
-					}
-					else if (itemType == "ScrollSpeed")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollChanges;
-						auto& newItemValue = newItem.Value.POD.Scroll;
-						newItemValue = ScrollChange {};
-						newItemValue.BeatTime = start;
-						newItemValue.ScrollSpeed = parsedParams[1].CPX;
-					}
-					else if (itemType == "BarLine")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::BarLineChanges;
-						auto& newItemValue = newItem.Value.POD.BarLine;
-						newItemValue = BarLineChange {};
-						newItemValue.BeatTime = start;
-						newItemValue.IsVisible = (parsedParams[1].I32 != 0);
-					}
-					else if (itemType == "GoGo")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::GoGoRanges;
-						auto& newItemValue = newItem.Value.POD.GoGo;
-						newItemValue = GoGoRange {};
-						newItemValue.BeatTime = start;
-						newItemValue.BeatDuration = duration;
-					}
-					else if (itemType == "GameType" && parsedParams[1].IsValidI32 && parsedParams[1].I32 >= 0 && parsedParams[1].I32 < EnumCountI32<TJA::GameType>)
-					{
+					if (parsedParams[1].IsValidI32 && parsedParams[1].I32 >= 0 && parsedParams[1].I32 < EnumCountI32<TJA::GameType>) {
 						auto& newItem = out.emplace_back();
 						newItem.List = GenericList::GameTypeChanges;
 						newItem.Value.POD.GameType = { start, static_cast<TJA::GameType>(parsedParams[1].I32) };
 					}
-					else if (itemType == "ScrollType")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollType;
-						auto& newItemValue = newItem.Value.POD.ScrollType;
-						newItemValue = ScrollType{};
-						newItemValue.BeatTime = start;
-						newItemValue.Method = static_cast<ScrollMethod>(parsedParams[1].I32);
-					}
-					else if (itemType == "JPOSScroll")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::JPOSScroll;
-						auto& newItemValue = newItem.Value.POD.JPOSScroll;
-						newItemValue = JPOSScrollChange{};
-						newItemValue.BeatTime = start;
-						newItemValue.Move = parsedParams[1].CPX;
-						newItemValue.Duration = parsedParams[2].F32;
-					}
-					else if (itemType == "Sudden")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::Sudden;
-						auto& newItemValue = newItem.Value.POD.Sudden;
-						newItemValue = SuddenChange{};
-						newItemValue.BeatTime = start;
-						newItemValue.AppearanceOffset = Time::FromSec(parsedParams[1].F64);
-						newItemValue.MovementOffset = Time::FromSec(parsedParams[2].F64);
-						newItemValue.HideRoll = parsedParams[3].I32;
-					}
-					else if (itemType == "HiSpeed")
-					{
-						auto& newItem = out.emplace_back(); newItem.List = GenericList::HiSpeedChanges;
-						auto& newItemValue = newItem.Value.POD.HiSpeed;
-						newItemValue = HiSpeedChange{};
-						newItemValue.Beat = start;
-						newItemValue.HiSpeed = parsedParams[1].CPX;
-					}
-#if PEEPO_DEBUG
-					else { assert(false); }
-#endif
 				}
+				else if (itemType == "ScrollType")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::ScrollType;
+					auto& newItemValue = newItem.Value.POD.ScrollType;
+					newItemValue = ScrollType{};
+					newItemValue.BeatTime = start;
+					newItemValue.Method = static_cast<ScrollMethod>(parsedParams[1].I32);
+				}
+				else if (itemType == "JPOSScroll")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::JPOSScroll;
+					auto& newItemValue = newItem.Value.POD.JPOSScroll;
+					newItemValue = JPOSScrollChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.Move = parsedParams[1].CPX;
+					newItemValue.Duration = parsedParams[2].F32;
+				}
+				else if (itemType == "Sudden")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::Sudden;
+					auto& newItemValue = newItem.Value.POD.Sudden;
+					newItemValue = SuddenChange{};
+					newItemValue.BeatTime = start;
+					newItemValue.AppearanceOffset = Time::FromSec(parsedParams[1].F64);
+					newItemValue.MovementOffset = Time::FromSec(parsedParams[2].F64);
+					newItemValue.HideRoll = parsedParams[3].I32;
+				}
+				else if (itemType == "HiSpeed")
+				{
+					auto& newItem = out.emplace_back(); newItem.List = GenericList::HiSpeedChanges;
+					auto& newItemValue = newItem.Value.POD.HiSpeed;
+					newItemValue = HiSpeedChange{};
+					newItemValue.Beat = start;
+					newItemValue.HiSpeed = parsedParams[1].CPX;
+				}
+#if PEEPO_DEBUG
+				else { assert(false); }
+#endif
 			});
 			if (!valid) out.clear();
 			return out;
@@ -1732,7 +1840,7 @@ namespace PeepoDrumKit
 
 					b8 isFirstNote = true;
 					for (const auto& item : clipboardItems)
-						if (isFirstNote && IsNotesList(item.List)) { PlaySoundEffectTypeForNoteType(context, item.Value.POD.Note.Type, course.GameTypeAt(item.Value.POD.Note.BeatTime)); isFirstNote = false; }
+						if (isFirstNote && IsNotesList(item.List)) { PlaySoundEffectTypeForNoteType(context, item.Value.POD.Note.Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, item.Value.POD.Note.BeatTime).Type); isFirstNote = false; }
 
 					context.Undo.Execute<Commands::ClipboardEdit>(&course, action, std::move(clipboardItems), std::move(indices));
 				}
@@ -1781,8 +1889,11 @@ namespace PeepoDrumKit
 				{
 					const Beat itStart = GetBeat(it, course);
 					const Beat itEnd = itStart + GetBeatDuration(it, course);
-					if ((itStart <= rangeSelectionMax) && (itEnd >= rangeSelectionMin))
+					if (itStart > rangeSelectionMax)
+						return ControlFlow::ContinueFromNext;
+					if (itEnd >= rangeSelectionMin)
 						SetIsSelected(true, it, course);
+					return ControlFlow::Fallthrough;
 				});
 			}
 		} break;
@@ -1906,7 +2017,7 @@ namespace PeepoDrumKit
 		if (TimeSignature v; !r.keepEventValue && TryGet<GenericMember::TimeSignature_V>(item, v)) {
 			if (std::abs(r.ratioBeat[0]) != std::abs(r.ratioBeat[1])) {
 				const auto denomOrig = v.Denominator;
-				v = SignatureFromDuration(v.GetDurationPerBar() * std::abs(r.ratioBeat[0]) / std::abs(r.ratioBeat[1]));
+				v = TimeSignature::FromDuration(v.GetDurationPerBar() * std::abs(r.ratioBeat[0]) / std::abs(r.ratioBeat[1]));
 				v.Simplify(denomOrig); // use original denominator if possible
 				changed = true;
 			}
@@ -1946,14 +2057,14 @@ namespace PeepoDrumKit
 						SetBeat(beatEffectPre, get<0>(res.back()));
 					}
 					// -> /|| - - - - /|| - - -//| - / - - | - - /(||), (||): mid-measure time sig change (unspecified behavior on defined measure)
-					TimeSignature vPre = SignatureFromDuration(beatSplit - beatEffectPre, Sign(v));
+					TimeSignature vPre = TimeSignature::FromDuration(beatSplit - beatEffectPre, Sign(v));
 					vPre.Simplify(v.Denominator);
 					TrySet<GenericMember::TimeSignature_V>(get<0>(res.back()), vPre);
 					// -> /|| - - - - /|| - - -//|| - / - - - | - /(||)
 					res.emplace_back(item, Beat::Zero(), true);
 					SetBeat(beatSplit, get<0>(res.back()));
 					// -> /|| - - - - /|| - - -//|| - /| - | - | - | - /||
-					TimeSignature vPost = SignatureFromDuration(beatEffectPre + beatPerBar - beatSplit, Sign(v));
+					TimeSignature vPost = TimeSignature::FromDuration(beatEffectPre + beatPerBar - beatSplit, Sign(v));
 					vPost.Simplify(v.Denominator);
 					TrySet<GenericMember::TimeSignature_V>(get<0>(res.back()), vPost);
 					if (Beat beatEffectPost = beatEffectPre + beatPerBar; beatEffectPost < beatMax) {
@@ -2033,11 +2144,11 @@ namespace PeepoDrumKit
 					SetBeat(beatEffectPre, res.back());
 				}
 				if (beatEffectPre != beatMinX) {
-					vPre = SignatureFromDuration(beatMid - std::max(beatMinX, beatEffectPre), Sign(vX));
+					vPre = TimeSignature::FromDuration(beatMid - std::max(beatMinX, beatEffectPre), Sign(vX));
 					vPre.Simplify(vX.Denominator);
 				}
 				// -> /|| - - - - /|| - - -//- - /| - - /(||)
-				TimeSignature vMerged = SignatureFromDuration(vPre.GetDurationPerBar() + vY.GetDurationPerBar()).GetSimplified(vX.Denominator);
+				TimeSignature vMerged = TimeSignature::FromDuration(vPre.GetDurationPerBar() + vY.GetDurationPerBar()).GetSimplified(vX.Denominator);
 				TrySet<GenericMember::TimeSignature_V>(res.back(), vMerged);
 				if (vMerged == vX && std::size(res) > 1)
 					res.pop_back();
@@ -2149,7 +2260,7 @@ namespace PeepoDrumKit
 			const Beat start = GetBeat(item);
 			if (start < Beat::Zero() || start.IsOpenEnd())
 				return true;
-			if (item.List == GenericList::SignatureChanges && !IsTimeSignatureSupported(item.Value.POD.Signature.Signature)) return true;
+			if (item.List == GenericList::SignatureChanges && !IsTimeSignatureSupported(get<GenericList::SignatureChanges>(item.Value).Signature)) return true;
 			const Beat end = start + GetBeatDuration(item);
 			if ((item.List == GenericList::GoGoRanges || (IsNotesList(item.List) && IsLongNote(item.Value.POD.Note.Type))) && end <= start) return true;
 			if (row.Overlaps(item.List, start, end))
@@ -2162,28 +2273,32 @@ namespace PeepoDrumKit
 		ApplyForEachGenericList([&](GenericList list, const auto& items)
 		{
 			const auto& row = rows[EnumToIndex(list)];
-			if (conflict || (row.Destinations.empty() && row.Removed.empty()))
-				return;
+			if (conflict)
+				return ControlFlow::Return;
+			if (row.Destinations.empty() && row.Removed.empty())
+				return ControlFlow::Fallthrough;
+
 			for (size_t i = 0; i < items.size(); ++i)
 			{
 				const Beat start = GetBeat(items[i]);
-				if (row.Removed.count(start))
+				if (row.Removed.find(start) != row.Removed.end())
 				{
 					// Imported commands can share a start. RemoveAtBeat and
 					// InsertOrUpdate cannot round-trip that group through undo.
 					if (i + 1 < items.size() && GetBeat(items[i + 1]) == start)
 					{
 						conflict = true;
-						return;
+						return ControlFlow::Return;
 					}
 					continue;
 				}
 				if (row.Overlaps(list, start, start + GetBeatDuration(items[i])))
 				{
 					conflict = true;
-					break;
+					return ControlFlow::Return;
 				}
 			}
+			return ControlFlow::Fallthrough;
 		}, course);
 		return conflict;
 	}
@@ -2204,7 +2319,7 @@ namespace PeepoDrumKit
 				return false;
 			}
 			QuantizeConflictTimeRemaining = 0.0f;
-			for (const auto& it : added) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type, course.GameTypeAt(it.Value.POD.Note.BeatTime)); break; }
+			for (const auto& it : added) if (IsNotesList(it.List)) { PlaySoundEffectTypeForNoteType(context, it.Value.POD.Note.Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, it.Value.POD.Note.BeatTime).Type); break; }
 			return true;
 		};
 		switch (action)
@@ -2234,7 +2349,7 @@ namespace PeepoDrumKit
 					}
 				}
 
-				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, course.GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
+				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, notes[noteTypesToChange[0].Index].BeatTime).Type);
 				context.Undo.Execute<Commands::ChangeMultipleNoteTypes_FlipTypes>(&course, &notes, std::move(noteTypesToChange));
 				context.Undo.DisallowMergeForLastCommand();
 			}
@@ -2245,7 +2360,7 @@ namespace PeepoDrumKit
 			{
 				size_t selectedNoteCount = 0;
 				SortedNotesList& notes = context.ChartSelectedCourse->GetNotes(branch);
-				for (const Note& note : notes) { if (note.IsSelected && course.GameTypeAt(note.BeatTime) == TJA::GameType::Taiko) selectedNoteCount++; }
+				for (const Note& note : notes) { if (note.IsSelected && LastEventAtOrDefault<GenericList::GameTypeChanges>(course, note.BeatTime).Type == TJA::GameType::Taiko) selectedNoteCount++; }
 				if (selectedNoteCount <= 0)
 					continue;
 
@@ -2254,7 +2369,7 @@ namespace PeepoDrumKit
 
 				for (Note& note : notes)
 				{
-					if (note.IsSelected && course.GameTypeAt(note.BeatTime) == TJA::GameType::Taiko)
+					if (note.IsSelected && LastEventAtOrDefault<GenericList::GameTypeChanges>(course, note.BeatTime).Type == TJA::GameType::Taiko)
 					{
 						auto& data = noteTypesToChange.emplace_back();
 						data.Index = ArrayItToIndex(&note, &notes[0]);
@@ -2263,7 +2378,7 @@ namespace PeepoDrumKit
 					}
 				}
 
-				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, course.GameTypeAt(notes[noteTypesToChange[0].Index].BeatTime));
+				PlaySoundEffectTypeForNoteType(context, noteTypesToChange[0].NewValue, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, notes[noteTypesToChange[0].Index].BeatTime).Type);
 				context.Undo.Execute<Commands::ChangeMultipleNoteTypes_ToggleSizes>(&course, &notes, std::move(noteTypesToChange));
 				context.Undo.DisallowMergeForLastCommand();
 			}
@@ -2854,7 +2969,7 @@ namespace PeepoDrumKit
 						if (listCount <= 0)
 							return true;
 
-						// BUG: It's possible to move two non-empty lyric changes on top of each other, which isn't a critical bug (as it's still handled correctly) 
+						// BUG: It's possible to move two non-empty lyric changes on top of each other, which isn't a critical bug (as it's still handled correctly)
 						//		but definitely annoying and a bit confusing
 						// => ensure last head < next head (existing last head == next head is kept)
 						// TODO: Rework LyricChange to be Beat+Duration based to avoid the problem all together and also simplify the rest of the code
@@ -3314,7 +3429,7 @@ namespace PeepoDrumKit
 						if (!newNotesToAdd.empty())
 						{
 							SetNotesWaveAnimationTimes(newNotesToAdd, (context.RangeSelection.Start < context.RangeSelection.End) ? +1 : -1);
-							PlaySoundEffectTypeForNoteType(context, newNotesToAdd.front().Type, course.GameTypeAt(newNotesToAdd.front().BeatTime));
+							PlaySoundEffectTypeForNoteType(context, newNotesToAdd.front().Type, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, newNotesToAdd.front().BeatTime).Type);
 							context.Undo.Execute<Commands::AddMultipleNotes>(&course, &notes, std::move(newNotesToAdd));
 						}
 					}
@@ -3327,7 +3442,7 @@ namespace PeepoDrumKit
 						if (existingNoteAtCursor != nullptr)
 						{
 							const auto existingType = existingNoteAtCursor->Type;
-							const auto game = course.GameTypeAt(existingNoteAtCursor->BeatTime);
+							const auto game = LastEventAtOrDefault<GenericList::GameTypeChanges>(course, existingNoteAtCursor->BeatTime).Type;
 							if (existingNoteAtCursor->BeatTime == cursorBeat)
 							{
 								existingNoteAtCursor->ClickAnimationTimeRemaining = existingNoteAtCursor->ClickAnimationTimeDuration = NoteHitAnimationDuration;
@@ -3357,7 +3472,7 @@ namespace PeepoDrumKit
 							newNote.Type = noteTypeToInsert;
 							newNote.ClickAnimationTimeRemaining = newNote.ClickAnimationTimeDuration = NoteHitAnimationDuration;
 							context.Undo.Execute<Commands::AddSingleNote>(&course, &notes, newNote);
-							PlaySoundEffectTypeForNoteType(context, noteTypeToInsert, course.GameTypeAt(cursorBeat));
+							PlaySoundEffectTypeForNoteType(context, noteTypeToInsert, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, cursorBeat).Type);
 						}
 					}
 					return true;
@@ -3365,29 +3480,33 @@ namespace PeepoDrumKit
 				return false;
 			};
 
-			PlaceBalloonBindingDownLastFrame = PlaceBalloonBindingDownThisFrame;
-			PlaceBalloonBindingDownThisFrame = hasTimelineOrGamePreviewFocus && Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteBalloon, InputModifierBehavior::Relaxed);
-			PlaceDrumrollBindingDownLastFrame = PlaceDrumrollBindingDownThisFrame;
-			const bool rollPa = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollPa);
-			const bool rollClap = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollClap);
-			PlaceDrumrollBindingDownThisFrame = hasTimelineOrGamePreviewFocus && (rollPa || rollClap || Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed));
-			if (hasTimelineOrGamePreviewFocus)
-			{
+			PlaceBindingsDownLastFrame = PlaceBindingsDownThisFrame;
+			PlaceBindingsDownThisFrame = {}; // all false
+			if (hasTimelineOrGamePreviewFocus) {
+				if (!Gui::GetIO().KeyCtrl) { // work around for Ctrl- binding conflicts
+					PlaceBindingsDownThisFrame.Balloon = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteBalloon, InputModifierBehavior::Relaxed);
+					PlaceBindingsDownThisFrame.RollPa = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollPa, InputModifierBehavior::Relaxed);
+					PlaceBindingsDownThisFrame.RollClap = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteRollClap, InputModifierBehavior::Relaxed);
+					PlaceBindingsDownThisFrame.Drumroll = Gui::IsAnyDown(*Settings.Input.Timeline_PlaceNoteDrumroll, InputModifierBehavior::Relaxed);
+				}
+
 				if (updateNotePlacementBinding(*Settings.Input.Timeline_PlaceNoteDon, ToBigNoteIf(NoteType::Don, Gui::GetIO().KeyAlt)))
 					Gui::SetKeyOwner(ImGuiKey_ModAlt, Gui::GetItemID());
 				if (updateNotePlacementBinding(*Settings.Input.Timeline_PlaceNoteKa, ToBigNoteIf(NoteType::Ka, Gui::GetIO().KeyAlt)))
 					Gui::SetKeyOwner(ImGuiKey_ModAlt, Gui::GetItemID());
 
-				if (PlaceBalloonBindingDownThisFrame || PlaceDrumrollBindingDownThisFrame)
+				if (PlaceBindingsDownThisFrame.AnyRoll())
 				{
+					const auto& down = PlaceBindingsDownThisFrame;
 					const Beat cursorBeat = context.GetIsPlayback() ? RoundBeatToCurrentGrid(context.GetCursorBeat()) : FloorBeatToCurrentGrid(context.GetCursorBeat());
-					LongNotePlacement.NoteType = rollPa ? NoteType::RollPa : rollClap ? NoteType::RollClap
-						: ToBigNoteIf(PlaceBalloonBindingDownThisFrame ? NoteType::Balloon : NoteType::Drumroll, Gui::GetIO().KeyAlt);
+					LongNotePlacement.NoteType = down.RollPa ? NoteType::RollPa
+						: down.RollClap ? NoteType::RollClap
+						: ToBigNoteIf(down.Balloon ? NoteType::Balloon : NoteType::Drumroll, Gui::GetIO().KeyAlt);
 					if (!LongNotePlacement.IsActive)
 					{
 						LongNotePlacement.IsActive = true;
 						LongNotePlacement.CursorBeatHead = cursorBeat;
-						PlaySoundEffectTypeForNoteType(context, LongNotePlacement.NoteType, context.ChartSelectedCourse->GameTypeAt(cursorBeat));
+						PlaySoundEffectTypeForNoteType(context, LongNotePlacement.NoteType, LastEventAtOrDefault<GenericList::GameTypeChanges>(*context.ChartSelectedCourse, cursorBeat).Type);
 					}
 					LongNotePlacement.CursorBeatTail = cursorBeat;
 				}
@@ -3419,12 +3538,15 @@ namespace PeepoDrumKit
 				newLongNote.ClickAnimationTimeRemaining = newLongNote.ClickAnimationTimeDuration = NoteHitAnimationDuration;
 				context.Undo.Execute<Commands::AddSingleLongNote>(&course, &notes, newLongNote, std::move(notesToRemove));
 
-				PlaySoundEffectTypeForNoteType(context, longNoteType, course.GameTypeAt(minBeatAfter));
+				PlaySoundEffectTypeForNoteType(context, longNoteType, LastEventAtOrDefault<GenericList::GameTypeChanges>(course, minBeatAfter).Type);
 			};
 
 			const b8 activeFocusedAndHasLength = hasTimelineOrGamePreviewFocus && LongNotePlacement.IsActive && (LongNotePlacement.CursorBeatHead != LongNotePlacement.CursorBeatTail);
-			if (PlaceBalloonBindingDownLastFrame && !PlaceBalloonBindingDownThisFrame) { if (activeFocusedAndHasLength) placeLongNoteOnBindingRelease(LongNotePlacement.NoteType); LongNotePlacement = {}; }
-			if (PlaceDrumrollBindingDownLastFrame && !PlaceDrumrollBindingDownThisFrame) { if (activeFocusedAndHasLength) placeLongNoteOnBindingRelease(LongNotePlacement.NoteType); LongNotePlacement = {}; }
+			if (PlaceBindingsDownThisFrame.ReleasedSince(PlaceBindingsDownLastFrame).AnyRoll()) {
+				if (activeFocusedAndHasLength)
+					placeLongNoteOnBindingRelease(LongNotePlacement.NoteType);
+				LongNotePlacement = {};
+			}
 
 			if (hasTimelineOrGamePreviewFocus)
 			{
@@ -3533,6 +3655,9 @@ namespace PeepoDrumKit
 								? (top <= center && center <= bottom)
 								: (rowIt.LocalY < bottom && rowIt.LocalY + rowIt.LocalHeight > top));
 
+							if (BoxSelection.Action != BoxSelectionAction::Clear && !isYInsideSelectionBox)
+								return;
+
 							for (size_t i = 0; i < GetGenericListCount(*context.ChartSelectedCourse, list); i++)
 							{
 								Beat beatStart {}, beatDuration {};
@@ -3543,6 +3668,9 @@ namespace PeepoDrumKit
 								const b8 hasTimeDuration = TryGet<GenericMember::F32_JPOSScrollDuration>(*context.ChartSelectedCourse, list, i, timeDuration);
 								const b8 hasIsSelected = TryGet<GenericMember::B8_IsSelected>(*context.ChartSelectedCourse, list, i, isSelected);
 								assert(hasBeatStart && hasIsSelected);
+
+								if (BoxSelection.Action != BoxSelectionAction::Clear && beatStart > selectionBeatMax)
+									return;
 
 								// Note: Ignore negative-length body
 								const Beat beatMin = beatStart;
@@ -3826,7 +3954,7 @@ namespace PeepoDrumKit
 					const vec2 screenSpaceTextPosition = rowTopLeft + vec2((Gui::GetStyle().FramePadding.x * 2.0f), Floor((rowIt.LocalHeight * 0.5f) - (textHeight * 0.5f)));
 
 					// HACK: Use TextDisable for now to make it clear that these aren't really implemented yet
-					const b8 isThisRowImplemented = !(rowIt.RowType == TimelineRowType::Notes_Expert || rowIt.RowType == TimelineRowType::Notes_Master);
+					const b8 isThisRowImplemented = !IsTimelineRowNotImplemented(rowIt.RowType);
 
 					Gui::DisableFontPixelSnap(true);
 					Gui::BeginDisabled(!isThisRowImplemented);
@@ -3835,30 +3963,28 @@ namespace PeepoDrumKit
 
 					Gui::TextEx(Gui::StringViewStart(rowIt.Label), Gui::StringViewEnd(rowIt.Label));
 
+					constexpr auto drawComboBoxAtRight = [](const ForEachRowData& rowIt, const vec2& rowTopLeft, cstr toolTip, auto&&... comboEnumArgs) {
+						Gui::SameLine();
+						vec2 padding = Gui::GetStyle().FramePadding;
+						auto comboBoxHeight = Gui::GetFrameHeight();
+						Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + (rowIt.LocalHeight - comboBoxHeight) / 2 });
+						Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
+						Gui::ComboEnum(std::forward<decltype(comboEnumArgs)>(comboEnumArgs)...);
+
+						Gui::SetItemTooltip(toolTip);
+					};
+
 					switch (rowIt.RowType) {
 					default:
 						break;
+					case TimelineRowType::Notes_Normal:
+						drawComboBoxAtRight(rowIt, rowTopLeft, UI_Str("EVENT_ROLL_STRETCH_VIEW_TOOLTIP"), "##RollStretchType", &context.Chart.RollStretchViewType, strRollStretchViewType, ImGuiComboFlags_HeightLarge);
+						break;
 					case TimelineRowType::ScrollSpeed:
-						{
-							Gui::SameLine();
-							vec2 padding = Gui::GetStyle().FramePadding;
-							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + padding.y });
-							Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
-							Gui::ComboEnum("##ScrollSpeedViewType", &context.Chart.ScrollSpeedViewType, strScrollSpeedViewType);
-
-							Gui::SetItemTooltip(UI_Str("EVENT_SCROLL_SPEED_VIEW_TOOLTIP"));
-						}
+						drawComboBoxAtRight(rowIt, rowTopLeft, UI_Str("EVENT_SCROLL_SPEED_VIEW_TOOLTIP"), "##ScrollSpeedViewType", &context.Chart.ScrollSpeedViewType, strScrollSpeedViewType);
 						break;
 					case TimelineRowType::JPOSScroll:
-						{
-							Gui::SameLine();
-							vec2 padding = Gui::GetStyle().FramePadding;
-							Gui::SetCursorScreenPos(vec2{ Gui::GetCursorScreenPos().x, rowTopLeft.y + padding.y });
-							Gui::SetNextItemWidth(Gui::GetContentRegionAvail().x - padding.x);
-							Gui::ComboEnum("##ScrollDistance4BeatsType", &context.Chart.ScrollDistance4BeatsType, strScrollDistanceViewType);
-
-							Gui::SetItemTooltip(UI_Str("EVENT_SCROLL_DISTANCE_4_BEATS_TOOLTIP"));
-						}
+						drawComboBoxAtRight(rowIt, rowTopLeft, UI_Str("EVENT_SCROLL_DISTANCE_4_BEATS_TOOLTIP"), "##ScrollDistance4BeatsType", &context.Chart.ScrollDistance4BeatsType, strScrollDistanceViewType);
 						break;
 					}
 
@@ -3892,42 +4018,31 @@ namespace PeepoDrumKit
 
 			drawers.DrawTimelineContent([&](ImDrawList* drawList)
 			{
-				DrawListContent = drawList;
+				// NOTE: Base background
+				if (DrawListContent == nullptr)
+				{
+					DrawListContent = drawList;
+					DrawListContent->ChannelsSetCurrent(0);
+					static constexpr f32 borders = 1.0f;
+					DrawListContent->AddRectFilled(Regions.Content.TL + vec2(borders), Regions.Content.BR - vec2(borders), TimelineBackgroundColor);
+				}
+
 				const DrawTimelineContentItemRowParam rowParam = { *this, context, DrawListContent, GetMinMaxVisibleTime(visibleTimeOverdraw), isPlayback, cursorTime, cursorBeatOnPlaybackStart };
 				DrawListContent->ChannelsSplit(2); // 0: background, 1: interactable objects and forground
 				DrawListContent->ChannelsSetCurrent(1);
+				std::set<Beat> drawnItemGridBeats = {};
 				DrawVisibleTimelineRows(*this, Regions.Content, TimelineHorizontalRowLineColor, [&](const ForEachRowData& rowIt)
 				{
-					// NOTE: Row items
-					switch (rowIt.RowType)
+					auto drawRow = [&](auto&& List, auto&& typedList)
 					{
-					case TimelineRowType::Tempo: DrawTimelineContentItemRowT<TempoChange, TimelineRowType::Tempo>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.Tempo); break;
-					case TimelineRowType::TimeSignature: DrawTimelineContentItemRowT<TimeSignatureChange, TimelineRowType::TimeSignature>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.Signature); break;
-					case TimelineRowType::Notes_Normal: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Normal>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Normal); break;
-					case TimelineRowType::Notes_Expert: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Expert>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Expert); break;
-					case TimelineRowType::Notes_Master: DrawTimelineContentItemRowT<Note, TimelineRowType::Notes_Master>(rowParam, rowIt, context.ChartSelectedCourse->Notes_Master); break;
-					case TimelineRowType::ScrollSpeed: DrawTimelineContentItemRowT<ScrollChange, TimelineRowType::ScrollSpeed>(rowParam, rowIt, context.ChartSelectedCourse->ScrollChanges); break;
-					case TimelineRowType::BarLineVisibility: DrawTimelineContentItemRowT<BarLineChange, TimelineRowType::BarLineVisibility>(rowParam, rowIt, context.ChartSelectedCourse->BarLineChanges); break;
-					case TimelineRowType::GoGoTime: DrawTimelineContentItemRowT<GoGoRange, TimelineRowType::GoGoTime>(rowParam, rowIt, context.ChartSelectedCourse->GoGoRanges); break;
-					case TimelineRowType::Lyrics: DrawTimelineContentItemRowT<LyricChange, TimelineRowType::Lyrics>(rowParam, rowIt, context.ChartSelectedCourse->Lyrics); break;
-					case TimelineRowType::GameType: DrawTimelineContentItemRowT<GameTypeChange, TimelineRowType::GameType>(rowParam, rowIt, context.ChartSelectedCourse->GameTypeChanges); break;
-					case TimelineRowType::ScrollType: DrawTimelineContentItemRowT<ScrollType, TimelineRowType::ScrollType>(rowParam, rowIt, context.ChartSelectedCourse->ScrollTypes); break;
-					case TimelineRowType::HiSpeed: DrawTimelineContentItemRowT<HiSpeedChange, TimelineRowType::HiSpeed>(rowParam, rowIt, context.ChartSelectedCourse->TempoMap.HiSpeed); break;
-					case TimelineRowType::JPOSScroll: DrawTimelineContentItemRowT<JPOSScrollChange, TimelineRowType::JPOSScroll>(rowParam, rowIt, context.ChartSelectedCourse->JPOSScrollChanges); break;
-					case TimelineRowType::Sudden: DrawTimelineContentItemRowT<SuddenChange, TimelineRowType::Sudden>(rowParam, rowIt, context.ChartSelectedCourse->SuddenChanges); break;
-					default: { assert(!"Missing TimelineRowType switch case"); } break;
-					}
+						DrawTimelineContentItemRowT<GenericListToTimelineRow(List)>(rowParam, rowIt, typedList, drawnItemGridBeats);
+						return true;
+					};
+					ApplySingleGenericList(TimelineRowToGenericList(rowIt.RowType), drawRow, false, GetTagAsConstexpr_T{}, *context.ChartSelectedCourse);
 				});
 			});
 			DrawListContent->PushClipRect(Regions.Content.TL, Regions.Content.BR);
 			Gui::PopFont();
-		}
-
-		// NOTE: Base background
-		{
-			DrawListContent->ChannelsSetCurrent(0);
-			static constexpr f32 borders = 1.0f;
-			DrawListContent->AddRectFilled(Regions.Content.TL + vec2(borders), Regions.Content.BR - vec2(borders), TimelineBackgroundColor);
 		}
 
 		// NOTE: Bar Line Drag Logic
@@ -3975,9 +4090,13 @@ namespace PeepoDrumKit
 
 			Gui::PushFont(FontMain, GuiScaleI32_AtTarget(FontBaseSizes::Medium));
 			const Time visibleTimeOverdraw = Camera.TimePerScreenPixel() * (Gui::CalcTextSize("00:00.000").x + Gui::GetFrameHeight());
+			const f32 gridBarLineAlpha = Gui::ColorConvertU32ToFloat4(TimelineGridBarLineColor).w;
+			const f32 gridBeatLineAlpha = Gui::ColorConvertU32ToFloat4(TimelineGridBeatLineColor).w;
 			ForEachTimelineVisibleGridLine(*this, context, visibleTimeOverdraw, [&](const ForEachGridLineData& gridIt)
 			{
-				const u32 lineColor = (gridIt.IsBar && !gridIt.IsEndOfChart) ? TimelineGridBarLineColor : TimelineGridBeatLineColor;
+				const u32 lineColorTint = GetGridColorHex(gridIt.Beat);
+				const f32 lineAlpha = (gridIt.IsBar && !gridIt.IsEndOfChart) ? gridBarLineAlpha : gridBeatLineAlpha;
+				const u32 lineColor = Gui::ColorU32WithNewAlpha(lineColorTint, lineAlpha);
 
 				const vec2 screenSpaceTL = LocalToScreenSpace(vec2(Camera.TimeToLocalSpaceX(gridIt.Time), 0.0f));
 				DrawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, Regions.Content.GetHeight()), lineColor);
@@ -4004,7 +4123,7 @@ namespace PeepoDrumKit
 									Gui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 									if (Gui::IsMouseClicked(ImGuiMouseButton_Left))
 									{
-										if (auto* bpmEvent = context.ChartSelectedCourse->TempoMap.Tempo.TryFindLastAtBeat<false>(gridIt.Beat))
+										if (auto* bpmEvent = LastEventAt<GenericList::TempoChanges, false>(*context.ChartSelectedCourse, gridIt.Beat))
 										{
 											BarLineDrag.IsActive = true;
 											BarLineDrag.BarBeat = gridIt.Beat;
@@ -4070,31 +4189,24 @@ namespace PeepoDrumKit
 
 				const auto minMaxVisibleTime = GetMinMaxVisibleTime();
 				const Beat gridBeatSnap = GetGridBeatSnap(CurrentGridBarDivision);
-				const Beat minVisibleBeat = FloorBeatToGrid(context.TimeToBeat(minMaxVisibleTime.Min), gridBeatSnap) - gridBeatSnap;
-				const Beat maxVisibleBeat = CeilBeatToGrid(context.TimeToBeat(minMaxVisibleTime.Max), gridBeatSnap) + gridBeatSnap;
 
-				const u32 gridColorHex = IsTupletBarDivision(CurrentGridBarDivision)
-					? TimelineGridSnapTupletLineColor
-					: IsQuintupletBarDivision(CurrentGridBarDivision)
-					? TimelineGridSnapQuintupletLineColor
-					: IsSeptupletBarDivision(CurrentGridBarDivision)
-					? TimelineGridSnapSeptupletLineColor
-					: TimelineGridSnapLineColor
-					;
-
-
-				const u32 gridSnapLineColor = Gui::ColorU32WithAlpha(
-					gridColorHex,
-					GridSnapLineAnimationCurrent);
+				auto [minVisibleBeat, minVisibleIdxGrid] = FloorBeatToGridWithIdx(context.TimeToBeat(minMaxVisibleTime.Min), gridBeatSnap);
+				minVisibleBeat -= gridBeatSnap;
+				--minVisibleIdxGrid;
 				const Beat first = Max(minVisibleBeat, Beat::Zero());
+				i64 idxGridIt = Max(minVisibleIdxGrid, 0LL);
+
+				const Beat maxVisibleBeat = CeilBeatToGrid(context.TimeToBeat(minMaxVisibleTime.Max), gridBeatSnap) + gridBeatSnap;
 				const CourseBeatRange range = context.GetUsedBeatRangeFast();
 				const Beat last = Min(maxVisibleBeat, range.End());
 				// Skip subpixel grid lines without changing the snapping step.
 				const i32 lineBudget = Max(1, static_cast<i32>(Regions.Content.GetWidth()) * 2);
 				const i64 stride = Max<i64>(1, i64((last - first) / gridBeatSnap) / lineBudget + 1);
-				for (Beat beatIt = first; beatIt <= last && range.Contains(beatIt); beatIt += gridBeatSnap * stride)
+				for (Beat beatIt = first; beatIt <= last && range.Contains(beatIt); beatIt += gridBeatSnap * stride, idxGridIt += stride)
 				{
 					const vec2 screenSpaceTL = LocalToScreenSpace(vec2(Camera.TimeToLocalSpaceX(context.BeatToTime(beatIt)), 0.0f));
+					const u32 gridColorHex = GetGridColorHex(idxGridIt, CurrentGridBarDivision);
+					const u32 gridSnapLineColor = Gui::ColorU32WithAlpha(gridColorHex, GridSnapLineAnimationCurrent);
 					DrawListContent->AddLine(screenSpaceTL, screenSpaceTL + vec2(0.0f, Regions.Content.GetHeight()), gridSnapLineColor);
 				}
 			}

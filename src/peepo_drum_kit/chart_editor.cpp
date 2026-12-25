@@ -48,7 +48,7 @@ namespace PeepoDrumKit
 		{
 			course->TempoMap.Tempo.Sorted = { TempoChange(Beat::Zero(), Tempo(160.0f)) };
 			course->TempoMap.Signature.Sorted = { TimeSignatureChange(Beat::Zero(), TimeSignature(4, 4)) };
-			course->TempoMap.RebuildAccelerationStructure();
+			course->TempoMap.RebuildAccessor();
 		}
 	}
 
@@ -79,7 +79,7 @@ namespace PeepoDrumKit
 			course->Notes_Normal.Sorted = { Note { Beat::FromTicks(0) }, Note { Beat::FromTicks(48) }, };
 			course->TempoMap.Tempo.Sorted = { TempoChange(Beat::Zero(), Tempo(240.0f)) };
 			course->TempoMap.Signature.Sorted = { TimeSignatureChange(Beat::Zero(), TimeSignature(7, 8)) };
-			course->TempoMap.RebuildAccelerationStructure();
+			course->TempoMap.RebuildAccessor();
 		}
 #endif
 	}
@@ -1036,15 +1036,16 @@ namespace PeepoDrumKit
 		}
 		Gui::End();
 
+		ChartEventWidgetHelpers pEventWidgetHelpers = {};
 		if (Gui::Begin(UI_WindowName("TAB_LYRICS"), nullptr, ImGuiWindowFlags_None))
 		{
-			lyricsWindow.DrawGui(context, timeline);
+			lyricsWindow.DrawGui(context, timeline, pEventWidgetHelpers);
 		}
 		Gui::End();
 
 		if (Gui::Begin(UI_WindowName("TAB_EVENTS"), nullptr, ImGuiWindowFlags_None))
 		{
-			tempoWindow.DrawGui(context, timeline);
+			tempoWindow.DrawGui(context, timeline, pEventWidgetHelpers);
 		}
 		Gui::End();
 
@@ -1422,7 +1423,7 @@ namespace PeepoDrumKit
 						SetIsSelected(false, typedList[i]);
 				},
 			}, *course, *courseRef);
-			course->TempoMap.RebuildAccelerationStructure();
+			course->TempoMap.RebuildAccessor();
 		}
 		course->Type = difficulty;
 
@@ -1435,8 +1436,9 @@ namespace PeepoDrumKit
 			return false;
 
 		TJA::ParsedTJA tja;
-		ExportError.clear();
-		if (!ConvertChartProjectToTJA(Chart, tja, true, &ExportError))
+		ExportError = {};
+		ExportWarnings = {};
+		if (!ConvertChartProjectToTJA(Chart, tja, true, &ExportError, &ExportWarnings))
 			return false;
 
 		// Stage Save As paths in the export. A failed write must leave the live project untouched.
@@ -1481,16 +1483,57 @@ namespace PeepoDrumKit
 		if (filePath.empty())
 			filePath = context.ChartFilePath;
 
-		if (!context.TrySaveChartToFile(filePath, createBackupOfOriginalTJABeforeOverwriteSave))
-		{
-			const std::string message = "Could not save the chart to\n\"" + std::string(filePath) +
-				"\"\n\n" + (context.ExportError.empty() ? "Check the destination and its permissions, or use Save As to choose another location." : context.ExportError) + "\nYour edits are still open.";
-			Shell::ShowMessageBox(message, "Peepo Drum Kit - Save failed",
-				Shell::MessageBoxButtons::OK, Shell::MessageBoxIcon::Error, ApplicationHost::GlobalState.NativeWindowHandle);
-			return false;
+		b8 success = context.TrySaveChartToFile(filePath, createBackupOfOriginalTJABeforeOverwriteSave);
+
+		std::string title, message;
+		Shell::MessageBoxIcon icon = {};
+
+		ptrdiff_t idxJumpCourse = -1;
+		Beat jumpBeat = Beat::OpenEnd();
+		if (!success) {
+			const auto& error = context.ExportError;
+			idxJumpCourse = error.IdxCourse;
+			jumpBeat = error.Beat;
+			icon = Shell::MessageBoxIcon::Error;
+			title = "Peepo Drum Kit - Save failed";
+			message = "Could not save the chart to\n\"" + std::string(filePath) + "\"\n\n"
+				+ (context.ExportError.Message.empty() ? "Check the destination and its permissions, or use Save As to choose another location."
+					: context.ExportError.Message)
+				+ "\nYour edits are still open.";
+		} else if (!context.ExportWarnings.empty()) {
+			icon = Shell::MessageBoxIcon::Warning;
+			title = "Peepo Drum Kit - Saved with warnings";
+			message = "Saved the chart to\n\"" + std::string(filePath) + "\" with the following warnings:\n\n";
+			for (const auto& warn : context.ExportWarnings) {
+				message += warn.Message + '\n';
+				if (jumpBeat.IsOpenEnd() && !warn.Beat.IsOpenEnd()) {
+					idxJumpCourse = warn.IdxCourse;
+					jumpBeat = warn.Beat;
+				}
+				else if (idxJumpCourse < 0 && jumpBeat.IsOpenEnd() && warn.IdxCourse >= 0) {
+					idxJumpCourse = warn.IdxCourse;
+				}
+			}
+			message += "\nYour edits have been saved.";
 		}
-		createBackupOfOriginalTJABeforeOverwriteSave = false;
-		return true;
+		if (!title.empty()) {
+			const b8 canJump = !jumpBeat.IsOpenEnd();
+			if (canJump)
+				message = message + "\nDo you want to jump to the first " + (success ? "warning" : "error") + " source?";
+
+			auto res = Shell::ShowMessageBox(message, title,
+				canJump ? Shell::MessageBoxButtons::YesNo : Shell::MessageBoxButtons::OK,
+				icon, ApplicationHost::GlobalState.NativeWindowHandle);
+			if (canJump && res == Shell::MessageBoxResult::Yes) {
+				if (idxJumpCourse >= 0 && idxJumpCourse < context.Chart.Courses.size())
+					context.SetSelectedChart(context.Chart.Courses[idxJumpCourse].get(), BranchType::Normal);
+				context.SetCursorBeat(jumpBeat);
+				timeline.ScrollToCursor(context);
+			}
+		}
+		if (success)
+			createBackupOfOriginalTJABeforeOverwriteSave = false;
+		return success;
 	}
 
 	b8 ChartEditor::OpenChartSaveAsDialog(ChartContext& context)

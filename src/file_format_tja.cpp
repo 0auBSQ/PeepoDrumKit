@@ -300,7 +300,7 @@ namespace TJA
 		return outTokens;
 	}
 
-	ParsedTJA ParseTokens(const std::vector<Token>& tokens, ErrorList& outErrors)
+	namespace ParserHelpers
 	{
 		static constexpr auto tryParseDefaultForEmpty = [](std::string_view in, auto* out, auto dflt) -> b8 { if (in.empty()) { *out = dflt; return true; } else { return ASCII::TryParse(in, *out); } };
 		static constexpr auto tryParseCommaSeparatedValues = [](std::string_view in, auto* out) -> b8
@@ -314,7 +314,10 @@ namespace TJA
 			{
 				i32 v = 0;
 				allSuccessful &= ASCII::TryParse(ASCII::Trim(valueString), v);
+				if (!allSuccessful)
+					return ControlFlow::Return;
 				tmp.push_back(v);
+				return ControlFlow::Fallthrough;
 			});
 			if (allSuccessful)
 				*out = std::move(tmp);
@@ -351,44 +354,78 @@ namespace TJA
 			if (f32 v; ASCII::TryParse(in, v)) { *out = FromPercent(v); return true; }
 			return false;
 		};
-		static const auto tryParseTimeSignature = [](std::string_view in, TimeSignature* out) -> b8
+		static const auto tryParseTimeSignature = [](std::string_view in, TimeSignature* out) -> std::tuple<b8, b8> // { success, simplified }
 		{
 			const size_t splitIndex = in.find_first_of("/");
 			if (splitIndex == std::string_view::npos)
-				return false;
+				return { false, false };
 
 			const std::string_view inNum = ASCII::Trim(in.substr(0, splitIndex));
 			const std::string_view inDen = ASCII::Trim(in.substr(splitIndex + 1));
-			// Some charts use decimal components, even with many leading zeroes.
-			// Cancel their decimal places as integers, without passing through float.
-			if (in.find('.') != in.npos)
-			{
-				auto decimal = [](std::string_view text, Beat& value)
-				{
-					if (text.empty() || text.size() > 128) return false;
-					std::string digits, scale = "1";
-					bool point = false;
-					for (char c : text)
-					{
-						if (c == '.' && !point) { point = true; continue; }
-						if (c == '-' && digits.empty() && !point) { digits += c; continue; }
-						if (c < '0' || c > '9') return false;
-						digits += c;
-						if (point) scale += '0';
-					}
-					return Beat::TryParse(digits + "/" + scale, value) && value != Beat::Zero();
-				};
-				Beat num{}, den{};
-				if (!decimal(inNum, num) || !decimal(inDen, den)) return false;
-				*out = SignatureFromDuration(num.Ratio(den) * 4);
-				return IsTimeSignatureSupported(*out);
-			}
+
 			if (i32 outNum, outDen; ASCII::TryParse(inNum, outNum) && ASCII::TryParse(inDen, outDen) && outNum != 0 && outNum != I32Min && outDen != 0 && outDen != I32Min) {
 				*out = TimeSignature(outNum, outDen);
-				return true;
-			} else {
-				return false;
+				return { true, false };
 			}
+
+			// Some charts use decimal components, even with many leading zeroes.
+			// Cancel their decimal places as integers, without passing through float.
+			auto decimal = [](std::string_view text, Beat& value)
+			{
+				if (text.empty() || text.size() > 128) return false;
+				std::string digits, expAbsDigits, scale = "1";
+				bool point = false;
+				b8 exp = false;
+				char expSign = '\0';
+				for (char c : text)
+				{
+					if (c == '.') {
+						if (!point && !exp) { point = true; continue; }
+						return false;
+					}
+					if (c == '+' || c == '-') {
+						if (digits.empty() && !point) { digits += c; continue; }
+						if (exp && !expSign) { expSign = c; continue; }
+						return false;
+					}
+					if (ASCII::ToLowerCase(c) == 'e') {
+						if (!exp) { exp = true; continue; }
+						return false;
+					}
+					if (c >= '0' && c <= '9') {
+						(exp ? expAbsDigits : digits) += c;
+						if (point && !exp)
+							scale += '0';
+						continue;
+					}
+					return false;
+				}
+				if (!digits.empty() && (digits.back() == '+' || digits.back() == '-'))
+					return false;
+				if (exp) {
+					if (i32 expAbs; !expAbsDigits.empty() && ASCII::TryParse(expAbsDigits, expAbs) && expAbs < 128) {
+						// expand digits
+						auto [toDeleteDigits, toAddDigits] = (expSign == '-') ? std::tie(digits, scale) : std::tie(scale, digits);
+						size_t max_deletable = std::min(static_cast<size_t>(expAbs), toDeleteDigits.size());
+						size_t search_head = toDeleteDigits.size() - max_deletable;
+						std::string_view toSearch = { toDeleteDigits.data() + search_head, max_deletable };
+						if (size_t lastNon0 = toSearch.find_last_not_of('0'); lastNon0 < toSearch.size()) {
+							expAbs -= (toSearch.size() - (lastNon0 + 1));
+							toDeleteDigits.erase(search_head + lastNon0 + 1);
+						}
+						toAddDigits.append(expAbs, '0');
+					} else {
+						return false;
+					}
+				}
+				return Beat::TryParse(digits + "/" + scale, value) && value != Beat::Zero();
+			};
+			Beat num{}, den{};
+			if (decimal(inNum, num) && decimal(inDen, den)) {
+				*out = TimeSignature::FromDuration(num.RatioTo(den) * 4);
+				return { IsTimeSignatureSupported(*out), true };
+			}
+			return { false, false };
 		};
 		static constexpr auto tryParseNoteTypeChar = [](char in, NoteType* out) -> b8
 		{
@@ -489,25 +526,11 @@ namespace TJA
 			if (*outString == "GAUGE") { *out = 0; return true; }
 			return false;
 		};
+	}
 
-		static constexpr auto validateEndOfMeasureNoteCount = [](size_t noteCountAtEndOfMeasure, i32 lineIndex, ErrorList& outErrors)
-		{
-			if (noteCountAtEndOfMeasure <= 1)
-				return;
-
-#if 0 // TODO: JUMP HERE
-			static constexpr i32 supported4By4BarDivisions[] = { 1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 192 };
-			for (const i32 supportedDivision : supported4By4BarDivisions)
-			{
-				if (noteCountAtEndOfMeasure == supportedDivision)
-					return;
-			}
-
-			// TODO: Also needs to take time signature into account..?
-			// TODO: Report error if measure note count not nicely divisible assuming max 1/192nd (?)
-			outErrors.Push(lineIndex, "Unusual note count measure division (?)");
-#endif
-		};
+	ParsedTJA ParseTokens(const std::vector<Token>& tokens, ErrorList& outErrors)
+	{
+		using namespace ParserHelpers;
 
 		ParsedTJA outTJA = {};
 
@@ -809,7 +832,6 @@ namespace TJA
 							outErrors.Error(lineIndex, "Missing end-of-measure comma");
 							pushChartCommand(ParsedChartCommandType::MeasureEnd);
 #endif
-							validateEndOfMeasureNoteCount(currentMeasureNoteCount, lineIndex, outErrors);
 							currentMeasureNoteCount = 0;
 							pendingMeterLine = -1;
 							currentlyInBetweenMeasure = false;
@@ -823,14 +845,19 @@ namespace TJA
 					} break;
 					case Key::Chart_MEASURE:
 					{
-						// After the last symbol, a change before the comma is at the next bar.
-						if (currentMeasureNoteCount > 0) pendingMeterLine = lineIndex;
-						if (TimeSignature sig; !tryParseTimeSignature(in, &sig)) {
+						// After the last symbol, a change before the comma is normally at the next bar,
+						// but in TaikoJiro, #MEASURE in this case applies from the start of current bar.
+						if (currentlyInBetweenMeasure)
+							pendingMeterLine = lineIndex;
+						TimeSignature sig;
+						auto [success, simplified] = tryParseTimeSignature(in, &sig);
+						if (!success) {
 							outErrors.Push(lineIndex, "Invalid time signature '%.*s'", FmtStrViewArgs(in));
 						} else {
 							auto& change = pushChartCommand(ParsedChartCommandType::ChangeTimeSignature);
 							change.Param.ChangeTimeSignature.Value = sig;
-							if (in.find('.') != in.npos) change.Param.RawLine = in;
+							if (simplified)
+								change.Param.RawLine = in;
 						}
 					} break;
 					case Key::Chart_BPMCHANGE:
@@ -886,6 +913,7 @@ namespace TJA
 						i32 valueIndex = 0;
 						ASCII::ForEachInCommaSeparatedList(in, [&](std::string_view value)
 						{
+							defer { ++valueIndex; };
 							value = ASCII::Trim(value);
 							if (valueIndex == 0) {
 								if (!tryParseBranchCondition(value, &param.Condition))
@@ -898,8 +926,9 @@ namespace TJA
 									outErrors.Push(lineIndex, "Invalid branch requirement '%.*s'", FmtStrViewArgs(value));
 							} else {
 								outErrors.Push(lineIndex, "Exceeded 3 arguments");
+								return ControlFlow::Return;
 							}
-							valueIndex++;
+							return ControlFlow::Fallthrough;
 						});
 						if (valueIndex < 3)
 							outErrors.Push(lineIndex, "Less than 3 required arguments");
@@ -970,7 +999,8 @@ namespace TJA
 						{
 							value = ASCII::Trim(value);
 							if (value.empty())
-								return;
+								return ControlFlow::Fallthrough;
+							defer { ++valueIndex; };
 							if (valueIndex == 0) {
 								if (Time v; !tryParseTime(value, &v)) {
 									valid = false;
@@ -987,8 +1017,9 @@ namespace TJA
 								}
 							} else {
 								outErrors.Push(lineIndex, "Exceeded 2 arguments");
+								return ControlFlow::Return;
 							}
-							valueIndex++;
+							return ControlFlow::Fallthrough;
 						});
 						if (valueIndex < 2) {
 							outErrors.Push(lineIndex, "Invalid lacking of 2 required arguments");
@@ -1012,7 +1043,8 @@ namespace TJA
 						{
 							value = ASCII::Trim(value);
 							if (value.empty())
-								return;
+								return ControlFlow::Fallthrough;
+							defer { ++valueIndex; };
 							if (valueIndex == 0) {
 								if (!tryParseTime(value, &param.Duration)) {
 									outErrors.Push(lineIndex, "Invalid duration time '%.*s'", FmtStrViewArgs(value));
@@ -1044,8 +1076,9 @@ namespace TJA
 								}
 							} else if (valueIndex > 3) {
 								outErrors.Push(lineIndex, "Exceeded 3 arguments");
+								return ControlFlow::Return;
 							}
-							valueIndex++;
+							return ControlFlow::Fallthrough;
 						});
 						if (direction == 0) {
 							param.Move.SetRealPart(-param.Move.GetRealPart());
@@ -1101,7 +1134,6 @@ namespace TJA
 				if (currentlyBetweenChartStartAndEnd)
 				{
 					b8 hasSpaces = false;
-					currentlyInBetweenMeasure = true;
 
 					ParsedChartCommand& newCommand = pushChartCommand(ParsedChartCommandType::MeasureNotes);
 					newCommand.Param.MeasureNotes.Notes.reserve(token.ValueString.size());
@@ -1112,8 +1144,6 @@ namespace TJA
 							pushChartCommand(ParsedChartCommandType::MeasureEnd);
 							if (&c != &token.ValueString.back())
 								outErrors.Push(lineIndex, "Unexpected trailing data after end-of-measure comma");
-
-							validateEndOfMeasureNoteCount(currentMeasureNoteCount, lineIndex, outErrors);
 
 							currentMeasureNoteCount = 0;
 							pendingMeterLine = -1;
@@ -1127,7 +1157,7 @@ namespace TJA
 						} else {
 							if (pendingMeterLine >= 0)
 							{
-								outErrors.Push(pendingMeterLine, "Time signature changes inside a measure are ambiguous");
+								outErrors.Push(pendingMeterLine, "Time signature changes inside a measure are ambiguous (including when just before the comma)");
 								pendingMeterLine = -1;
 							}
 							// Keep unsupported notes as rests so later symbols keep their timing.
@@ -1147,6 +1177,7 @@ namespace TJA
 
 							newCommand.Param.MeasureNotes.Notes.push_back(parsedNoteTypeOrNone);
 							currentMeasureNoteCount++;
+							currentlyInBetweenMeasure = true;
 						}
 					}
 				}
@@ -1456,7 +1487,12 @@ namespace TJA
 				case ParsedChartCommandType::MeasureEnd: { appendLine(out, ","); } break;
 				case ParsedChartCommandType::ChangeTimeSignature:
 				{
-					appendCommandLine(out, Key::Chart_MEASURE, command.Param.RawLine.empty() ? command.Param.ChangeTimeSignature.Value.ToString() : command.Param.RawLine);
+					const auto& value = command.Param.ChangeTimeSignature.Value;
+					TimeSignature vOrig = {};
+					b8 canKeepOrig = (!command.Param.RawLine.empty()
+						&& std::get<0>(ParserHelpers::tryParseTimeSignature(command.Param.RawLine, &vOrig))
+						&& vOrig.GetSimplified() == value.GetSimplified());
+					appendCommandLine(out, Key::Chart_MEASURE, canKeepOrig ? command.Param.RawLine : command.Param.ChangeTimeSignature.Value.ToString());
 				} break;
 				case ParsedChartCommandType::ChangeTempo:
 				{
@@ -1568,7 +1604,7 @@ namespace TJA
 		}
 	}
 
-	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, std::string* error)
+	bool ConvertConvertedMeasuresToParsedCommands(const std::vector<ConvertedMeasure>& inMeasures, std::vector<ParsedChartCommand>& outCommands, ErrorBeat* error, std::vector<ErrorBeat>* warnings)
 	{
 		struct TempCommand { Beat TimeWithinMeasure; ParsedChartCommand ParsedCommand; size_t Order = SIZE_MAX; };
 		std::vector<TempCommand> tempBuffer;
@@ -1579,24 +1615,14 @@ namespace TJA
 		TimeSignature lastSignature = DefaultTimeSignature;
 		for (const ConvertedMeasure& inMeasure : inMeasures)
 		{
-			const auto& meters = inMeasure.Layout.Meters;
-			if (!meters.empty() && meters.back().Value == inMeasure.TimeSignature)
-			{
-				for (const auto& meter : meters)
-				{
-					auto& command = tempBuffer.emplace_back(TempCommand{ meter.Offset }).ParsedCommand;
-					command.Type = ParsedChartCommandType::ChangeTimeSignature;
-					command.Param.ChangeTimeSignature.Value = meter.Value;
-					command.Param.RawLine = meter.Text;
-				}
-			}
-			else if (inMeasure.TimeSignature != lastSignature)
-			{
-				auto& command = tempBuffer.emplace_back(TempCommand{ Beat::Zero() }).ParsedCommand;
-				command.Type = ParsedChartCommandType::ChangeTimeSignature;
-				command.Param.ChangeTimeSignature.Value = inMeasure.TimeSignature;
-			}
 			lastSignature = inMeasure.TimeSignature;
+			for (const auto& meter : inMeasure.Layout.Meters)
+			{
+				auto& command = tempBuffer.emplace_back(TempCommand{ meter.Offset }).ParsedCommand;
+				command.Type = ParsedChartCommandType::ChangeTimeSignature;
+				lastSignature = command.Param.ChangeTimeSignature.Value = meter.Value;
+				command.Param.RawLine = meter.Text;
+			}
 
 			for (const ConvertedGoGoChange& gogoChange : inMeasure.GoGoChanges)
 			{
@@ -1691,13 +1717,13 @@ namespace TJA
 				command.Param.MeasureNotes.Notes.push_back(note.Type);
 			}
 
-			auto fail = [&](std::string reason)
+			auto fail = [&](std::string reason, Beat at)
 			{
-				if (error) *error = "bar " + std::to_string(&inMeasure - inMeasures.data() + 1) + " " + reason;
+				if (error) *error = { "bar " + std::to_string(&inMeasure - inMeasures.data() + 1) + " " + reason, at };
 				return false;
 			};
 
-			// Notes follow all commands at their slot. Recover the source order for
+			// Notes follow all commands at their measure subdivision. Recover the source order for
 			// simultaneous commands, including repeated commands of the same kind.
 			if (!inMeasure.Layout.Order.empty())
 			{
@@ -1707,10 +1733,10 @@ namespace TJA
 				for (auto& item : tempBuffer)
 				{
 					if (item.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes) continue;
-					auto& matching = indices[{ item.TimeWithinMeasure, item.ParsedCommand.Type }];
-					if (matching.empty()) continue;
-					item.Order = matching.back();
-					matching.pop_back();
+					auto matching = indices.find({ item.TimeWithinMeasure, item.ParsedCommand.Type });
+					if (matching == indices.end() || matching->second.empty()) continue;
+					item.Order = matching->second.back();
+					matching->second.pop_back();
 				}
 			}
 			std::stable_sort(tempBuffer.begin(), tempBuffer.end(), [](const TempCommand& a, const TempCommand& b)
@@ -1722,28 +1748,28 @@ namespace TJA
 			});
 
 			const Beat length = abs(inMeasure.TimeSignature.GetDurationPerBar());
-			std::vector<Beat> positions;
+			std::vector<Beat> positions; // ratio of measure, not ratio of beat
 			positions.reserve(tempBuffer.size());
-			bool needsSlots = false;
+			bool needsSubdivs = false;
 			for (const auto& entry : tempBuffer)
 			{
 				const Beat at = entry.TimeWithinMeasure;
 				if (at < Beat::Zero() || at >= length || (inMeasure.EndOnly && at != Beat::Zero()))
-					return fail("contains an event outside its measure.");
-				needsSlots |= at != Beat::Zero() || entry.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
-				positions.push_back(at.Ratio(length));
+					return fail("contains an event outside its measure.", inMeasure.StartTime + at);
+				needsSubdivs |= at != Beat::Zero() || entry.ParsedCommand.Type == ParsedChartCommandType::MeasureNotes;
+				positions.push_back(at.RatioTo(length));
 			}
 			std::string exact;
-			size_t slots = RequiredSlots(positions, exact);
-			if (!slots)
-				return fail("needs " + exact + " slots, which cannot fit in a TJA text buffer.");
-			const size_t source = inMeasure.Layout.Slots;
-			if (!inMeasure.EndOnly && source && source % slots == 0)
-				slots = source;
-			else if (!needsSlots)
-				slots = 0;
+			size_t subdivs = MinSubdivisions(positions, exact);
+			if (!subdivs)
+				return fail("needs writing " + exact + " note symbols, which cannot fit in a TJA text buffer.", inMeasure.StartTime);
+			const size_t source = inMeasure.Layout.Subdivs;
+			if (!inMeasure.EndOnly && source && source % subdivs == 0)
+				subdivs = source;
+			else if (!needsSubdivs)
+				subdivs = 0;
 
-			// Append rests in runs. Never allocate a ParsedChartCommand per empty slot.
+			// Append rests in runs. Never allocate a ParsedChartCommand per empty subdivision.
 			size_t written = 0;
 			auto append = [&](size_t count, NoteType type)
 			{
@@ -1757,14 +1783,15 @@ namespace TJA
 			for (size_t i = 0; i < tempBuffer.size(); ++i)
 			{
 				const auto& p = positions[i];
-				const size_t slot = static_cast<size_t>(p.Numerator()) * (slots / static_cast<size_t>(p.Denominator()));
-				if (slot < written) return fail("has overlapping notes or roll ends. Separate the notes before saving.");
-				append(slot - written, NoteType::None);
+				const size_t div = static_cast<size_t>(p.Numerator()) * (subdivs / static_cast<size_t>(p.Denominator()));
+				if (div < written)
+					return fail("has overlapping notes or roll ends. Separate the notes before saving.", inMeasure.StartTime + tempBuffer[i].TimeWithinMeasure);
+				append(div - written, NoteType::None);
 				auto& command = tempBuffer[i].ParsedCommand;
 				if (command.Type == ParsedChartCommandType::MeasureNotes) append(1, command.Param.MeasureNotes.Notes.front());
 				else outCommands.push_back(std::move(command));
 			}
-			append(slots - written, NoteType::None);
+			append(subdivs - written, NoteType::None);
 			tempBuffer.clear();
 			if (!inMeasure.EndOnly) outCommands.push_back(ParsedChartCommand{ ParsedChartCommandType::MeasureEnd });
 		}
@@ -1782,7 +1809,7 @@ namespace TJA
 			out.Measures.reserve(measureCount + 1);
 		}
 
-		// Count all slots, including rests, without allocating an event for each rest.
+		// Count all measure subdivisions, including rests, without allocating an event for each rest.
 		{
 			ConvertedMeasure* currentMeasure = &out.Measures.emplace_back();
 			currentMeasure->TimeSignature = DefaultTimeSignature;
@@ -1790,28 +1817,34 @@ namespace TJA
 			for (const ParsedChartCommand& command : inCourse.ChartCommands)
 			{
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
-					currentMeasure->Layout.Slots += command.Param.MeasureNotes.Notes.size();
+					currentMeasure->Layout.Subdivs += command.Param.MeasureNotes.Notes.size();
 				else if (command.Type == ParsedChartCommandType::MeasureEnd)
 					currentMeasure = &out.Measures.emplace_back();
 			}
 
-			// Resolve meter changes after counting slots. A change after the
-			// last symbol of a nonempty bar belongs to the next bar.
+			// Resolve meter changes after counting measure subdivisions.
+			// A change after the last symbol of a nonempty bar normally belongs to the next bar, but:
+			// 1. In TaikoJiro, every #MEASURE (including pre-comma one) always applies from the start of current bar;
+			// 2. In TJAP3 and OpenTaiko, #MEASURE applies right from where it is defined, and pre-comma one acts like it belongs to the next bar;
+			//     * each #MEASURE contributes a bar length of (#MEASURE × (note symbols after this #MEASURE) ÷ (total note symbols)) for the current bar
+			// 3. In PeepoDrumKit's Chart Timeline window, mid-measure (including pre-comma one) #MEASURE applies from the next bar.
+			//     * 3. is followed to ensure import & export consistency.
 			currentMeasure = out.Measures.data();
 			size_t consumed = 0;
-			TimeSignature active = DefaultTimeSignature;
+			TimeSignature last = DefaultTimeSignature;
 			for (const auto& command : inCourse.ChartCommands)
 			{
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
 					consumed += command.Param.MeasureNotes.Notes.size();
 				else if (command.Type == ParsedChartCommandType::ChangeTimeSignature)
 				{
-					active = command.Param.ChangeTimeSignature.Value;
-					if (!consumed || consumed < currentMeasure->Layout.Slots) currentMeasure->TimeSignature = active;
+					last = command.Param.ChangeTimeSignature.Value;
+					if (!consumed) // consistently effective at bar start
+						currentMeasure->TimeSignature = last;
 				}
 				else if (command.Type == ParsedChartCommandType::MeasureEnd)
 				{
-					(++currentMeasure)->TimeSignature = active;
+					(++currentMeasure)->TimeSignature = last;
 					consumed = 0;
 				}
 			}
@@ -1836,7 +1869,7 @@ namespace TJA
 				if (command.Type == ParsedChartCommandType::MeasureNotes)
 				{
 					if (command.Param.MeasureNotes.Notes.empty()) continue;
-					const Beat step = currentMeasure->Layout.Duration / static_cast<i64>(currentMeasure->Layout.Slots);
+					const Beat step = currentMeasure->Layout.Duration / static_cast<i64>(currentMeasure->Layout.Subdivs);
 					for (const NoteType note : command.Param.MeasureNotes.Notes)
 					{
 						if (note != NoteType::None)
@@ -1847,6 +1880,7 @@ namespace TJA
 				}
 				else if (command.Type != ParsedChartCommandType::MeasureEnd)
 				{
+					// A change after the last symbol of a nonempty bar belongs to the next bar
 					const bool atEnd = currentTimeWithinMeasure == currentMeasure->Layout.Duration && currentMeasure != &out.Measures.back();
 					auto& layout = (atEnd ? currentMeasure + 1 : currentMeasure)->Layout;
 					const auto offset = atEnd ? Beat::Zero() : currentTimeWithinMeasure;

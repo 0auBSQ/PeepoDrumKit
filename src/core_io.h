@@ -112,7 +112,7 @@ namespace Shell
 
 	enum class MessageBoxButtons : u8 { AbortRetryIgnore, CancelTryContinue, OK, OKCancel, RetryCancel, YesNo, YesNoCancel };
 	enum class MessageBoxIcon : u8 { Asterisk, Error, Exclamation, Hand, Information, None, Question, Stop, Warning };
-	enum class MessageBoxResult : u8 { Abort, Cancel, Continue, Ignore, No, None, OK, Retry, TryAgain, Yes };
+	enum class MessageBoxResult : u8 { Abort, Cancel, Next, Ignore, No, None, OK, Retry, TryAgain, Yes };
 	MessageBoxResult ShowMessageBox(std::string_view message, std::string_view title, MessageBoxButtons buttons, MessageBoxIcon icon, void* parentWindowHandle);
 
 	enum class FileDialogItemType { VisualGroupStart, VisualGroupEnd, Checkbox };

@@ -23,8 +23,8 @@ namespace
 			for (; value; value /= Base)
 				Digits.push_back(static_cast<u32>(value % Base));
 		}
-		bool Empty() const { return Digits.empty(); }
-		void Trim() { while (!Empty() && !Digits.back()) Digits.pop_back(); }
+		bool ZeroAndEmpty() const { return Digits.empty(); }
+		void TrimLeadingZeros() { while (!ZeroAndEmpty() && !Digits.back()) Digits.pop_back(); }
 		bool operator<(const Natural& rhs) const
 		{
 			if (Digits.size() != rhs.Digits.size()) return Digits.size() < rhs.Digits.size();
@@ -55,7 +55,7 @@ namespace
 				borrow = Digits[i] < sub;
 				out.Digits[i] = static_cast<u32>(Digits[i] + Base * borrow - sub);
 			}
-			out.Trim();
+			out.TrimLeadingZeros();
 			return out;
 		}
 		Natural operator*(const Natural& rhs) const
@@ -73,19 +73,19 @@ namespace
 				}
 				out.Digits[i + rhs.Digits.size()] = static_cast<u32>(carry);
 			}
-			out.Trim();
+			out.TrimLeadingZeros();
 			return out;
 		}
 		Natural Divide(const Natural& divisor, Natural& remainder) const
 		{
-			assert(!divisor.Empty());
+			assert(!divisor.ZeroAndEmpty());
 			Natural quotient;
 			quotient.Digits.resize(Digits.size());
 			remainder = {};
 			for (size_t i = Digits.size(); i-- > 0;)
 			{
 				remainder.Digits.insert(remainder.Digits.begin(), Digits[i]);
-				remainder.Trim();
+				remainder.TrimLeadingZeros();
 				if (remainder < divisor) continue;
 				u32 lo = 1, hi = static_cast<u32>(Base);
 				while (lo + 1 < hi)
@@ -97,12 +97,12 @@ namespace
 				remainder = remainder - divisor * lo;
 				quotient.Digits[i] = lo;
 			}
-			quotient.Trim();
+			quotient.TrimLeadingZeros();
 			return quotient;
 		}
 		static Natural GCD(Natural a, Natural b)
 		{
-			while (!b.Empty())
+			while (!b.ZeroAndEmpty())
 			{
 				Natural r;
 				a.Divide(b, r);
@@ -121,9 +121,9 @@ namespace
 			}
 			return value;
 		}
-		std::string Text() const
+		std::string ToString() const
 		{
-			if (Empty()) return "0";
+			if (ZeroAndEmpty()) return "0";
 			std::string text = std::to_string(Digits.back());
 			for (size_t i = Digits.size() - 1; i-- > 0;)
 				text += std::to_string(Base + Digits[i]).substr(1);
@@ -138,6 +138,15 @@ namespace
 		}
 	};
 	u64 Magnitude(i64 n) { return n < 0 ? 0 - static_cast<u64>(n) : static_cast<u64>(n); }
+}
+
+template <typename BeatT, expect_type_t<BeatT, Beat, LargeBeat> = true>
+std::string GetSimplifiedAddSubFractionValue(b8 isNegative, BeatT beatAbs)
+{
+	auto strValue = (isNegative ? "-" : "+") + std::to_string(beatAbs.BeatsFraction()); // always signed
+	if (strValue.size() > 3 /* +0. / -0. */ && strValue.substr(1, 2) == "0." && strValue.find('e') == strValue.npos)
+		strValue.erase(0, 2 /* +0 / -0 */);
+	return strValue;
 }
 
 // Large values are rare (e.g. a long succession of coprime meters). Intern
@@ -159,14 +168,9 @@ struct LargeBeat
 	}
 	Beat Store()
 	{
-		assert(!D.Empty());
-		if (N.Empty()) return Beat::Zero();
-		Natural gcd = Natural::GCD(N, D), unused;
-		if (gcd.Small() != 1)
-		{
-			N = N.Divide(gcd, unused);
-			D = D.Divide(gcd, unused);
-		}
+		assert(!D.ZeroAndEmpty());
+		if (N.ZeroAndEmpty()) return Beat::Zero();
+		Simplify();
 		if (N.Small() <= INT64_MAX && D.Small() <= INT64_MAX)
 			return { (Negative ? -1 : 1) * static_cast<i64>(N.Small()), static_cast<i64>(D.Small()) - 1 };
 		static std::set<LargeBeat> values;
@@ -185,9 +189,61 @@ struct LargeBeat
 		if (left < right) return LargeBeat{ b.Negative, right - left, a.D * b.D }.Store();
 		return LargeBeat{ a.Negative, left - right, a.D * b.D }.Store();
 	}
+
+	f64 BeatsFraction() const
+	{
+		if (N.ZeroAndEmpty())
+			return 0;
+		const auto power = static_cast<f64>(N.Digits.size()) - static_cast<f64>(D.Digits.size());
+		return (Negative ? -1 : 1) * N.Leading() / D.Leading() * std::pow(f64(Natural::Base), power);
+	}
+
+	std::string ToString(b8 withWholePart = false, b8 withFractionValue = false) const
+	{
+		const auto sign = (Negative ? "-" : "");
+		if (withWholePart) {
+			const auto whole = WholePart();
+			const auto frac = FractionPart(whole);
+			if (withFractionValue) {
+				return sign + whole.N.ToString()
+					+ GetSimplifiedAddSubFractionValue(Negative, frac) + " (" + frac.N.ToString() + "/" + frac.D.ToString() + ')';
+			}
+			return sign + whole.N.ToString()
+				+ (Negative ? '-' : '+') + frac.N.ToString() + "/" + frac.D.ToString();
+		}
+		if (withFractionValue)
+			return sign + std::to_string(BeatsFraction()) + " (" + N.ToString() + "/" + D.ToString() + ')';
+		return sign + N.ToString() + "/" + D.ToString();
+	}
+
+	LargeBeat WholePart() const
+	{
+		Natural r;
+		const auto q = N.Divide(D, r);
+		return { Negative, q, 1 };
+	}
+
+	LargeBeat FractionPart(const LargeBeat& wholePart) const
+	{
+		return { Negative, N - wholePart.N * D, D };
+	}
+	LargeBeat FractionPart() const { return FractionPart(WholePart()); }
+
+	// manual simplification methods
+	void Simplify()
+	{
+		if (D.ZeroAndEmpty() || N.ZeroAndEmpty())
+			return;
+		Natural gcd = Natural::GCD(N, D), unused;
+		if (gcd.Small() != 1)
+		{
+			N = N.Divide(gcd, unused);
+			D = D.Divide(gcd, unused);
+		}
+	}
 };
 
-Beat Beat::Fraction(i64 n, i64 d)
+Beat Beat::FromFraction(i64 n, i64 d)
 {
 	assert(d != 0);
 	if (!n || !d) return Zero();
@@ -198,12 +254,47 @@ Beat Beat::Fraction(i64 n, i64 d)
 	return { n / g, d / g - 1 };
 }
 
-std::string Beat::ToString() const
+static i64 WholePart(Beat value)
+{
+	if (value.IsOpenEnd()) return INT64_MAX;
+	if (!value.IsLarge()) return value.Numerator() / value.Denominator();
+	auto v = LargeBeat::Get(value).WholePart();
+	return (v.Negative ? -1 : 1) * static_cast<i64>(std::min<u64>(INT64_MAX, v.N.Small()));
+}
+
+static Beat FractionPart(Beat value, i64 wholePart)
+{
+	if (value.IsOpenEnd()) return value;
+	return value - Beat::FromBeats(wholePart);
+}
+
+static Beat FractionPart(Beat value)
+{
+	return FractionPart(value, WholePart(value));
+}
+
+std::string Beat::ToString(b8 withWholePart, b8 withFractionValue) const
 {
 	if (IsOpenEnd()) return "open";
-	if (!IsLarge()) return std::to_string(Num) + "/" + std::to_string(Denominator());
-	const auto value = LargeBeat::Get(*this);
-	return (value.Negative ? "-" : "") + value.N.Text() + "/" + value.D.Text();
+	if (!IsLarge()) {
+		if (withWholePart) {
+			const auto sign = (Num < 0 ? "-" : "");
+			const auto whole = WholePart(*this);
+			const auto wholeAbs = abs(whole);
+			const auto fracAbs = abs(FractionPart(*this, whole));
+			if (withFractionValue) {
+				return sign + std::to_string(wholeAbs)
+					+ GetSimplifiedAddSubFractionValue(Num < 0, fracAbs) + " (" + std::to_string(fracAbs.Num) + "/" + std::to_string(fracAbs.Denominator()) + ')';
+			}
+			return sign + std::to_string(wholeAbs)
+				+ (Num < 0 ? '-' : '+') + std::to_string(fracAbs.Num) + "/" + std::to_string(fracAbs.Denominator());
+		}
+		if (withFractionValue) {
+			return std::to_string(BeatsFraction()) + " (" + std::to_string(Num) + "/" + std::to_string(Denominator()) + ')';
+		}
+		return std::to_string(Num) + "/" + std::to_string(Denominator());
+	}
+	return LargeBeat::Get(*this).ToString(withWholePart, withFractionValue);
 }
 
 bool Beat::TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat)
@@ -214,7 +305,7 @@ bool Beat::TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat)
 		i32 ticks;
 		auto parsed = std::from_chars(text.data(), text.data() + text.size(), ticks);
 		if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || legacyTicksPerBeat <= 0) return false;
-		out = Fraction(ticks, legacyTicksPerBeat);
+		out = FromFraction(ticks, legacyTicksPerBeat);
 		return true;
 	}
 	auto parse = [](std::string_view s, Natural& value)
@@ -228,8 +319,9 @@ bool Beat::TryParse(std::string_view text, Beat& out, i32 legacyTicksPerBeat)
 		return true;
 	};
 	LargeBeat value{ text.front() == '-' };
-	if (slash <= size_t(value.Negative) || !parse(text.substr(value.Negative, slash - value.Negative), value.N) ||
-		!parse(text.substr(slash + 1), value.D) || value.D.Empty()) return false;
+	b8 hasSign = (text.front() == '+' || text.front() == '-');
+	if (slash <= size_t(hasSign) || !parse(text.substr(hasSign, slash - hasSign), value.N) ||
+		!parse(text.substr(slash + 1), value.D) || value.D.ZeroAndEmpty()) return false;
 	out = value.Store();
 	return true;
 }
@@ -238,9 +330,7 @@ f64 Beat::BeatsFraction() const
 {
 	if (IsOpenEnd()) return std::numeric_limits<f64>::infinity();
 	if (!IsLarge()) return static_cast<f64>(Num) / static_cast<f64>(Denominator());
-	const auto v = LargeBeat::Get(*this);
-	const auto power = static_cast<f64>(v.N.Digits.size()) - static_cast<f64>(v.D.Digits.size());
-	return (v.Negative ? -1 : 1) * v.N.Leading() / v.D.Leading() * std::pow(f64(Natural::Base), power);
+	return LargeBeat::Get(*this).BeatsFraction();
 }
 
 static constexpr i64 CursorDenominatorLimit = 1000000000;
@@ -264,7 +354,7 @@ Beat Beat::FromBeatsFraction(f64 value)
 		if (std::abs(static_cast<f64>(p) / q - target) <= tolerance || x == a) break;
 		x = 1.0 / (x - a);
 	}
-	return Fraction(value < 0 ? -p : p, q);
+	return FromFraction(value < 0 ? -p : p, q);
 }
 
 bool Beat::operator<(Beat b) const
@@ -299,7 +389,7 @@ Beat Beat::operator+(Beat b) const
 		const Wide n = Wide(Num) * (e / g) + Wide(b.Num) * (d / g);
 		const Wide den = Wide(d / g) * e;
 		if (n >= -INT64_MAX && n <= INT64_MAX && den <= INT64_MAX)
-			return Fraction(static_cast<i64>(n), static_cast<i64>(den));
+			return FromFraction(static_cast<i64>(n), static_cast<i64>(den));
 	}
 	return LargeBeat::Combine(*this, b, '+');
 }
@@ -319,7 +409,7 @@ Beat Beat::operator*(i64 factor) const
 	return LargeBeat::Combine(*this, FromBeats(factor), '*');
 }
 
-Beat Beat::Ratio(Beat b) const
+Beat Beat::RatioTo(Beat b) const
 {
 	assert(b != Zero());
 	if (b == Zero() || IsOpenEnd()) return OpenEnd();
@@ -331,38 +421,28 @@ Beat Beat::Ratio(Beat b) const
 		const Wide n = Wide(Num / g) * (b.Denominator() / h);
 		const Wide d = Wide(b.Num / g) * (Denominator() / h);
 		if (n >= -INT64_MAX && n <= INT64_MAX && d >= -INT64_MAX && d <= INT64_MAX)
-			return Fraction(static_cast<i64>(n), static_cast<i64>(d));
+			return FromFraction(static_cast<i64>(n), static_cast<i64>(d));
 	}
 	return LargeBeat::Combine(*this, b, '/');
 }
 
-Beat Beat::operator/(i64 divisor) const { return Ratio(FromBeats(divisor)); }
-
-static i64 Whole(Beat value)
-{
-	if (value.IsOpenEnd()) return INT64_MAX;
-	if (!value.IsLarge()) return value.Numerator() / value.Denominator();
-	auto v = LargeBeat::Get(value);
-	Natural r;
-	const auto q = v.N.Divide(v.D, r).Small();
-	return (v.Negative ? -1 : 1) * static_cast<i64>(std::min<u64>(INT64_MAX, q));
-}
+Beat Beat::operator/(i64 divisor) const { return RatioTo(FromBeats(divisor)); }
 
 i32 Beat::operator/(Beat other) const
 {
-	return static_cast<i32>(std::clamp<i64>(Whole(Ratio(other)), I32Min, I32Max));
+	return static_cast<i32>(std::clamp<i64>(WholePart(RatioTo(other)), I32Min, I32Max));
 }
 
-Beat Beat::operator%(Beat other) const { return *this - other * Whole(Ratio(other)); }
+Beat Beat::operator%(Beat other) const { return *this - other * WholePart(RatioTo(other)); }
 
-size_t RequiredSlots(const std::vector<Beat>& positions, std::string& exact)
+size_t MinSubdivisions(const std::vector<Beat>& positions, std::string& exact)
 {
 	const size_t capacity = std::string{}.max_size();
 	size_t count = 1;
 	Natural large;
 	for (Beat position : positions)
 	{
-		if (!position.IsLarge() && large.Empty())
+		if (!position.IsLarge() && large.ZeroAndEmpty())
 		{
 			const auto d = static_cast<size_t>(position.Denominator());
 			const size_t factor = d / std::gcd(count, d);
@@ -372,36 +452,39 @@ size_t RequiredSlots(const std::vector<Beat>& positions, std::string& exact)
 				continue;
 			}
 		}
-		if (large.Empty()) large = count;
+		if (large.ZeroAndEmpty()) large = count;
 		const auto d = LargeBeat::Get(position).D;
 		Natural r;
 		large = large * d.Divide(Natural::GCD(large, d), r);
 	}
-	if (large.Empty()) return count;
-	exact = large.Text();
+	if (large.ZeroAndEmpty()) return count;
+	exact = large.ToString();
 	return 0;
 }
 
-Beat FloorBeatToGrid(Beat beat, Beat grid)
+std::tuple<Beat, i64> FloorBeatToGridWithIdx(Beat beat, Beat grid)
 {
-	const Beat base = grid * Whole(beat.Ratio(grid));
-	return beat < base ? base - grid : base;
+	const i64 idx = WholePart(beat.RatioTo(grid));
+	const Beat base = grid * idx;
+	return beat < base ? std::tuple{ base - grid, idx - 1 } : std::tuple{ base, idx };
 }
 
-Beat CeilBeatToGrid(Beat beat, Beat grid)
+std::tuple<Beat, i64> CeilBeatToGridWithIdx(Beat beat, Beat grid)
 {
-	const Beat base = grid * Whole(beat.Ratio(grid));
-	return beat > base ? base + grid : base;
+	const i64 idx = WholePart(beat.RatioTo(grid));
+	const Beat base = grid * idx;
+	return beat > base ? std::tuple{ base + grid, idx + 1 } : std::tuple{ base, idx };
 }
 
-Beat RoundBeatToGrid(Beat beat, Beat grid)
+std::tuple<Beat, i64> RoundBeatToGridWithIdx(Beat beat, Beat grid)
 {
-	const Beat base = grid * Whole(beat.Ratio(grid));
-	if (abs(beat - base) * 2 < grid) return base;
-	return beat < base ? base - grid : base + grid;
+	const i64 idx = WholePart(beat.RatioTo(grid));
+	const Beat base = grid * idx;
+	if (abs(beat - base) * 2 < grid) return { base, idx };
+	return beat < base ? std::tuple{ base - grid, idx - 1 } : std::tuple{ base + grid, idx + 1 };
 }
 
-TimeSignature SignatureFromDuration(Beat beats, i32 sign)
+TimeSignature TimeSignature::FromDuration(Beat beats, i32 sign)
 {
 	const Beat bars = beats / 4;
 	if (bars.IsOpenEnd() || bars.IsLarge() || bars.Denominator() > I32Max || Magnitude(bars.Numerator()) > I32Max)
@@ -409,97 +492,152 @@ TimeSignature SignatureFromDuration(Beat beats, i32 sign)
 	return { sign * static_cast<i32>(bars.Numerator()), static_cast<i32>(bars.Denominator()) };
 }
 
-const TempoMapAccelerationStructure::Segment& TempoMapAccelerationStructure::AtBeat(Beat beat) const
+static Natural GetBarDivision(LargeBeat lb)
 {
-	if (Segments.size() == 1) return Segments.front();
-	auto it = std::upper_bound(Segments.begin(), Segments.end(), beat,
+	lb.N = lb.N * 4;
+	lb.Simplify();
+	return lb.D;
+}
+
+static b8 IsWholeBarDivision(LargeBeat beat) { return GetBarDivision(beat).Digits == Natural(1).Digits; }
+b8 IsWholeBarDivision(Beat beat)
+{
+	return beat.IsLarge() ? IsWholeBarDivision(LargeBeat::Get(beat))
+		: GetBarDivision(beat.Numerator(), beat.Denominator()) == 1;
+}
+
+static b8 IsTupletBarDivision(LargeBeat beat, i64 n)
+{
+	auto div = GetBarDivision(beat);
+	if (div.Digits.size() == 1)
+		return div.Digits[0] % n == 0;
+	Natural remainder;
+	div.Divide(n, remainder);
+	return remainder.ZeroAndEmpty();
+}
+b8 IsTupletBarDivision(Beat beat, i64 n)
+{
+	return beat.IsLarge() ? IsTupletBarDivision(LargeBeat::Get(beat), n)
+		: GetBarDivision(beat.Numerator(), beat.Denominator()) % n == 0;
+}
+
+Time TempoMapAccessor::Segment::BeatToTime(Beat beat) const
+{
+	// TaikoJiro behavior: time direction before chart start is non-negative
+	const Time timePerBeat = beat < Beat::Zero() ? abs(TimePerBeat) : TimePerBeat;
+	return StartTime + ((beat - Start).BeatsFraction() * timePerBeat);
+}
+
+Beat TempoMapAccessor::Segment::TimeToBeat(Time time) const
+{
+	return Start + Beat::FromBeatsFraction((time - StartTime) / TimePerBeat);
+}
+
+ComplexF64 TempoMapAccessor::Segment::ToHBScrollBeat(Beat beat, Time time) const
+{
+	return StartHBScrollBeat + HBScrollBeatPerSec * (time - StartTime).Seconds;
+}
+
+// for interpolating between segments, to tolerate rounding errors when building the segments
+auto TempoMapAccessor::SegmentAtAndAfter(Beat beat) const -> std::tuple<const Segment&, const Segment*>
+{
+	if (Segments.size() == 1)
+		return { Segments.front(), nullptr };
+	auto after = std::upper_bound(Segments.begin(), Segments.end(), beat,
 		[](Beat b, const Segment& s) { return b < s.Start; });
-	return it == Segments.begin() ? *it : *std::prev(it);
+	if (after == Segments.begin())
+		return { *after, nullptr }; // no other points to interpolate
+	return { *std::prev(after), (after == Segments.end()) ? nullptr : &*after};
 }
 
-Time TempoMapAccelerationStructure::ConvertBeatToTimeUsingLookupTableIndexing(Beat beat) const
+Time TempoMapAccessor::BeatToTime(Beat beat) const
 {
-	const auto& s = AtBeat(beat);
-	const f64 slope = beat < Beat::Zero() ? std::abs(s.SecondsPerBeat) : s.SecondsPerBeat;
-	return s.StartTime + Time::FromSec((beat - s.Start).BeatsFraction() * slope);
+	const auto [at, pAfter] = SegmentAtAndAfter(beat);
+	return at.BeatToTime(beat);
 }
 
-Beat TempoMapAccelerationStructure::ConvertTimeToBeatUsingLookupTableBinarySearch(Time time, bool truncTo0) const
+Beat TempoMapAccessor::TimeToBeat(Time time, bool truncTo0) const
 {
 	if (!std::isfinite(time.Seconds)) return Beat::Zero();
 	// When time runs backwards, the latest chart segment crossing this time wins.
-	for (size_t run = DirectionStarts.size(); run-- > 0;)
+	for (size_t run = TimeDirectionStarts.size(); run-- > 0;)
 	{
-		const auto first = Segments.begin() + DirectionStarts[run];
-		const auto end = run + 1 == DirectionStarts.size() ? Segments.end() : Segments.begin() + DirectionStarts[run + 1];
-		const bool forward = first->SecondsPerBeat > 0;
-		auto before = [forward](Time a, Time b) { return forward ? a < b : a > b; };
-		if (before(time, first->StartTime) || (end != Segments.end() && before(end->StartTime, time))) continue;
+		const auto first = Segments.begin() + TimeDirectionStarts[run];
+		const auto end = run + 1 == TimeDirectionStarts.size() ? Segments.end() : Segments.begin() + TimeDirectionStarts[run + 1];
+		const bool forward = first->TimePerBeat > Time::Zero();
+		auto before = forward ? +[](Time a, Time b) { return a < b; } : +[](Time a, Time b) { return a > b; };
+		// inclusive check (end taken by the last loop)
+		if (before(time, first->StartTime) || (end != Segments.end() && before(end->StartTime, time)))
+			continue;
 
 		auto next = std::upper_bound(first, end, time, [&](Time t, const Segment& s) { return before(t, s.StartTime); });
 		const auto& s = *std::prev(next);
-		if (time == s.StartTime) return s.Start;
-		Beat beat = s.Start + Beat::FromBeatsFraction((time - s.StartTime).Seconds / s.SecondsPerBeat);
-		if (truncTo0 && next != Segments.end() && beat >= next->Start && time != next->StartTime)
+		if (time == s.StartTime)
+			return s.Start;
+		Beat beat = s.TimeToBeat(time);
+		if (truncTo0 && next != Segments.end() && beat >= next->Start && before(time, next->StartTime))
 		{
-			// A time immediately before a change can round to the change itself.
-			// Keep the cursor on the incoming segment, close to its end.
-			const Beat left = Beat::FromBeatsFraction((next->StartTime - time).Seconds / s.SecondsPerBeat);
-			return Max(s.Start, next->Start - Max(left, Beat::Fraction(1, CursorDenominatorLimit)));
+			// A time immediately before a change could be rounded to the change itself.
+			// truncTo0 prevents the cursor from reaching the incoming segment.
+			return Max(s.Start, Min(next->TimeToBeat(time), next->Start - Beat::FromFraction(1, CursorDenominatorLimit)));
 		}
 		return beat;
 	}
-	if (time < Time::Zero()) return Beat::FromBeatsFraction(time.Seconds / std::abs(Segments.front().SecondsPerBeat));
+	if (time < Time::Zero()) return Beat::FromBeatsFraction(time / abs(Segments.front().TimePerBeat));
 	return -Beat::FromBeats(1);
 }
 
-Complex TempoMapAccelerationStructure::ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(Beat beat, Time time) const
+ComplexF64 TempoMapAccessor::ToHBScrollBeat(Beat beat, Time time) const
 {
-	const auto& s = AtBeat(beat);
-	return s.Scroll + s.ScrollPerBeat * static_cast<f32>((time - s.StartTime).Seconds / s.SecondsPerBeat);
+	const auto [at, pAfter] = SegmentAtAndAfter(beat);
+	return at.ToHBScrollBeat(beat, time);
 }
 
-void TempoMapAccelerationStructure::Rebuild(const TempoChange* tempos, size_t tempoCount, const HiSpeedChange* speeds, size_t speedCount, const TimeSignatureChange* meters, size_t meterCount)
+void TempoMapAccessor::Rebuild(const TempoChange* tempos, size_t tempoCount, const HiSpeedChange* speeds, size_t speedCount, const TimeSignatureChange* meters, size_t meterCount)
 {
 	Segments.clear();
-	DirectionStarts.clear();
+	TimeDirectionStarts.clear();
 	size_t t = 0, h = 0, m = 0;
 	Tempo tempo = FallbackTempo;
-	Complex speed = FallbackHiSpeed;
+	Complex hiSpeed = FallbackHiSpeed;
 	TimeSignature meter = FallbackTimeSignature;
 	Beat start = Beat::Zero();
 	Time time = Time::Zero();
-	Complex scroll = { 0, 0 };
+	ComplexF64 hbscrollBeat = { 0, 0 };
 	for (;;)
 	{
 		while (t < tempoCount && tempos[t].Beat <= start) tempo = tempos[t++].Tempo;
-		while (h < speedCount && speeds[h].Beat <= start) speed = speeds[h++].HiSpeed;
+		while (h < speedCount && speeds[h].Beat <= start) hiSpeed = speeds[h++].HiSpeed;
 		while (m < meterCount && meters[m].Beat <= start) meter = meters[m++].Signature;
 
-		const i32 direction = Sign(meter) < 0 ? -1 : 1;
-		const f64 slope = direction * 60.0 / SafetyCheckTempo(tempo).BPM;
-		const Complex scrollSlope = speed * static_cast<f32>(direction);
-		if (Segments.empty() || (Segments.back().SecondsPerBeat < 0) != (slope < 0))
-			DirectionStarts.push_back(Segments.size());
-		Segments.push_back({ start, time, scroll, slope, scrollSlope });
+		const i32 meterDirection = Sign(meter) < 0 ? -1 : 1;
+		const Time timePerBeat = Time::FromSec(meterDirection * 60.0 / SafetyCheckTempo(tempo).BPM);
+		const ComplexF64 hbscrollBeatPerBeat = hiSpeed * static_cast<f32>(meterDirection);
+		const ComplexF64 hbscrollBeatPerSec = hbscrollBeatPerBeat / timePerBeat.Seconds;
+		if (Segments.empty() || (Segments.back().TimePerBeat < Time::Zero()) != (timePerBeat < Time::Zero()))
+			TimeDirectionStarts.push_back(Segments.size());
+		Segments.push_back({ start, time, hbscrollBeat, timePerBeat, hbscrollBeatPerSec });
 
 		Beat next = Beat::OpenEnd();
 		if (t < tempoCount) next = Min(next, tempos[t].Beat);
 		if (h < speedCount) next = Min(next, speeds[h].Beat);
-		// A same-direction meter change needs no timing segment unless its exact
+		// A same-direction meter change before differ-direction events needs no timing segment unless its exact
 		// beat would be lost when converting its time back to a cursor position.
 		while (m < meterCount && meters[m].Beat < next && Sign(meters[m].Signature) == Sign(meter))
 		{
 			const Beat delta = meters[m].Beat - start;
-			const Time atMeter = time + Time::FromSec(delta.BeatsFraction() * slope);
-			if (Beat::FromBeatsFraction((atMeter - time).Seconds / slope) != delta) break;
+			const Time atMeter = time + (delta.BeatsFraction() * timePerBeat);
+			if (Beat::FromBeatsFraction((atMeter - time) / timePerBeat) != delta)
+				break;
 			++m;
 		}
 		if (m < meterCount) next = Min(next, meters[m].Beat);
-		if (next.IsOpenEnd()) break;
-		const f64 length = (next - start).BeatsFraction();
-		time += Time::FromSec(length * slope);
-		scroll = scroll + scrollSlope * static_cast<f32>(length);
+		if (next.IsOpenEnd())
+			break;
+
+		const f64 beats = (next - start).BeatsFraction();
+		time += (beats * timePerBeat);
+		hbscrollBeat = hbscrollBeat + hbscrollBeatPerSec * (beats * timePerBeat).Seconds;
 		start = next;
 	}
 }

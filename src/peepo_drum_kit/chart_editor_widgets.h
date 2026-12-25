@@ -126,9 +126,21 @@ namespace PeepoDrumKit
 		void DrawGui(ChartContext& context, const ChartPropertiesWindowIn& in, ChartPropertiesWindowOut& out);
 	};
 
+	struct ChartEventWidgetHelpers {
+		using Impl = struct ChartEventWidgetHelpersImpl; // defined in chart_editor_widgets.cpp
+		Impl* GetImpl(ChartContext& context, ChartTimeline& timeline, ChartCourse& course);
+
+		// define after Impl's definition
+		ChartEventWidgetHelpers();
+		~ChartEventWidgetHelpers();
+
+	private:
+		Impl* impl = nullptr;
+	};
+
 	struct ChartTempoWindow
 	{
-		void DrawGui(ChartContext& context, ChartTimeline& timeline);
+		void DrawGui(ChartContext& context, ChartTimeline& timeline, ChartEventWidgetHelpers& pHelpers);
 	};
 
 	struct ChartLyricsWindow
@@ -138,7 +150,7 @@ namespace PeepoDrumKit
 		b8 IsLyricInputActiveThisFrame, IsLyricInputActiveLastFrame;
 		b8 IsAllLyricsInputActiveThisFrame, IsAllLyricsInputActiveLastFrame;
 
-		void DrawGui(ChartContext& context, ChartTimeline& timeline);
+		void DrawGui(ChartContext& context, ChartTimeline& timeline, ChartEventWidgetHelpers& pHelpers);
 	};
 
 	struct GameCamera
@@ -166,19 +178,19 @@ namespace PeepoDrumKit
 			return jPosCoord * coordRatio;
 		}
 
-		vec2 GetHitCircleCoordinatesJPOSScroll(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccelerationStructure& accelerationStructure) const
+		vec2 GetHitCircleCoordinatesJPOSScroll(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccessor& tempoMapAccessor) const
 		{
 			if (jposScrollChanges.empty())
 				return { 0, 0 };
 
 			f32 x = 0;
 			f32 y = 0;
-			Time jposTimeStamp = accelerationStructure.ConvertBeatToTimeUsingLookupTableIndexing(jposScrollChanges[0].BeatTime);
+			Time jposTimeStamp = tempoMapAccessor.BeatToTime(jposScrollChanges[0].BeatTime);
 			Time nextJposTimeStamp;
 			for (size_t i = 0; i < jposScrollChanges.size() && timeStamp >= jposTimeStamp; i++) {
 				JPOSScrollChange jposChange = jposScrollChanges[i];
 				nextJposTimeStamp = !(i + 1 < jposScrollChanges.size()) ? Time::FromSec(F32Max)
-					: accelerationStructure.ConvertBeatToTimeUsingLookupTableIndexing(jposScrollChanges[i + 1].BeatTime);
+					: tempoMapAccessor.BeatToTime(jposScrollChanges[i + 1].BeatTime);
 
 				Complex jposMove = jposChange.Move;
 				Time jposDuration = Time::FromSec(jposChange.Duration);
@@ -198,15 +210,15 @@ namespace PeepoDrumKit
 			return vec2(x, y);
 		}
 
-		vec2 GetHitCircleCoordinatesLane(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccelerationStructure& accelerationStructure) const
+		vec2 GetHitCircleCoordinatesLane(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccessor& tempoMapAccessor) const
 		{
-			return JPOSScrollToLaneSpace(GetHitCircleCoordinatesJPOSScroll(jposScrollChanges, timeStamp, accelerationStructure));
+			return JPOSScrollToLaneSpace(GetHitCircleCoordinatesJPOSScroll(jposScrollChanges, timeStamp, tempoMapAccessor));
 		}
 
 		vec2 GetNoteCoordinatesLane(
 			vec2 originLane,
 			Time cursorTime,
-			Complex cursorHBScrollBeatTick,
+			ComplexF64 cursorHBScrollBeat,
 			Time noteTime,
 			Beat noteBeat,
 			Tempo tempo,
@@ -214,22 +226,22 @@ namespace PeepoDrumKit
 			ScrollMethod scrollType,
 			f64 pxWorldPer4Beats,
 			EScrollPosViewType scrollPosViewType,
-			const TempoMapAccelerationStructure& accelerationStructure,
+			const TempoMapAccessor& tempoMapAccessor,
 			const SortedJPOSScrollChangesList& jposScrollChanges
 		) const
 		{
-			return originLane + TimeToLaneSpace(cursorTime, cursorHBScrollBeatTick, noteTime, noteBeat, tempo, scrollSpeed, scrollType, pxWorldPer4Beats, scrollPosViewType, accelerationStructure);
+			return originLane + TimeToLaneSpace(cursorTime, cursorHBScrollBeat, noteTime, noteBeat, tempo, scrollSpeed, scrollType, pxWorldPer4Beats, scrollPosViewType, tempoMapAccessor);
 		}
 
-		vec2 GetHitCircleCoordinatesScreen(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccelerationStructure& accelerationStructure) const
+		vec2 GetHitCircleCoordinatesScreen(const SortedJPOSScrollChangesList& jposScrollChanges, Time timeStamp, const TempoMapAccessor& tempoMapAccessor) const
 		{
-			return LaneToScreenSpace(GetHitCircleCoordinatesLane(jposScrollChanges, timeStamp, accelerationStructure));
+			return LaneToScreenSpace(GetHitCircleCoordinatesLane(jposScrollChanges, timeStamp, tempoMapAccessor));
 		}
 
 		// NOTE: Same scale as world space but with (0,0) starting at the hit-circle center point
 		constexpr vec2 TimeToLaneSpace(
 			Time cursorTime,
-			Complex cursorHBScrollBeatTick,
+			ComplexF64 cursorHBScrollBeat,
 			Time noteTime,
 			Beat noteBeat,
 			Tempo tempo,
@@ -237,7 +249,7 @@ namespace PeepoDrumKit
 			ScrollMethod scrollType, 
 			f64 pxWorldPer4Beats,
 			EScrollPosViewType scrollPosViewType,
-			const TempoMapAccelerationStructure& accelerationStructure
+			const TempoMapAccessor& tempoMapAccessor
 		) const
 		{
 			Complex readaptedScrollSpeed = (scrollType == ScrollMethod::BMSCROLL || scrollPosViewType == EScrollPosViewType::Disabled) ? Complex(1.f, 0.f) : scrollSpeed;
@@ -245,14 +257,14 @@ namespace PeepoDrumKit
 				case (ScrollMethod::HBSCROLL):
 				case (ScrollMethod::BMSCROLL):
 				{
-					auto noteHBScrollBeatTick = accelerationStructure.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(noteBeat, noteTime);
-					Complex posComplex = readaptedScrollSpeed * (noteHBScrollBeatTick - cursorHBScrollBeatTick) * (pxWorldPer4Beats / 4);
+					auto noteHBScrollBeat = tempoMapAccessor.ToHBScrollBeat(noteBeat, noteTime);
+					auto posComplex = static_cast<Complex>((readaptedScrollSpeed * noteHBScrollBeat - readaptedScrollSpeed * cursorHBScrollBeat) * (pxWorldPer4Beats / 4));
 					return GetScrollPosToView(scrollPosViewType)(posComplex);
 				}
 				case (ScrollMethod::NMSCROLL):
 				default:
 				{
-					Complex posComplex = ((readaptedScrollSpeed * tempo.BPM) / 60.0f) * (noteTime - cursorTime).ToSec_F32() * (pxWorldPer4Beats / 4);
+					auto posComplex = static_cast<Complex>(((readaptedScrollSpeed * tempo.BPM) / 60.0f) * (noteTime - cursorTime).ToSec_F32() * (pxWorldPer4Beats / 4));
 					return GetScrollPosToView(scrollPosViewType)(posComplex);
 				}
 			}

@@ -127,7 +127,7 @@ namespace PeepoDrumKit
 		case TimelineRowType::TimeSignature: return GenericList::SignatureChanges;
 		case TimelineRowType::Notes_Normal: return GenericList::Notes_Normal;
 		case TimelineRowType::Notes_Expert: return GenericList::Notes_Expert;
-		case TimelineRowType::Notes_Master: return GenericList::Notes_Expert;
+		case TimelineRowType::Notes_Master: return GenericList::Notes_Master;
 		case TimelineRowType::ScrollSpeed: return GenericList::ScrollChanges;
 		case TimelineRowType::BarLineVisibility: return GenericList::BarLineChanges;
 		case TimelineRowType::GoGoTime: return GenericList::GoGoRanges;
@@ -137,38 +137,29 @@ namespace PeepoDrumKit
 		case TimelineRowType::JPOSScroll: return GenericList::JPOSScroll;
 		case TimelineRowType::Sudden: return GenericList::Sudden;
 		case TimelineRowType::GameType: return GenericList::GameTypeChanges;
-		default: assert(false); return GenericList::Count;
+		default:
+			assert(IsEnumInBound(row)); // constexpr usages must pass assert, or compilation will fail
+			return GenericList::Count;
 		}
 	}
 
+	template <TimelineRowType RowType>
+	using TimelineRowToGenericList_t = constant_wrapper_ints<TimelineRowToGenericList(RowType)>;
+
 	constexpr TimelineRowType GenericListToTimelineRow(GenericList list)
 	{
-		switch (list)
-		{
-		case GenericList::TempoChanges: return TimelineRowType::Tempo;
-		case GenericList::SignatureChanges: return TimelineRowType::TimeSignature;
-		case GenericList::Notes_Normal: return TimelineRowType::Notes_Normal;
-		case GenericList::Notes_Expert: return TimelineRowType::Notes_Expert;
-		case GenericList::Notes_Master: return TimelineRowType::Notes_Master;
-		case GenericList::ScrollChanges: return TimelineRowType::ScrollSpeed;
-		case GenericList::BarLineChanges: return TimelineRowType::BarLineVisibility;
-		case GenericList::GoGoRanges: return TimelineRowType::GoGoTime;
-		case GenericList::Lyrics: return TimelineRowType::Lyrics;
-		case GenericList::ScrollType: return TimelineRowType::ScrollType;
-		case GenericList::JPOSScroll: return TimelineRowType::JPOSScroll;
-		case GenericList::Sudden: return TimelineRowType::Sudden;
-		case GenericList::GameTypeChanges: return TimelineRowType::GameType;
-		case GenericList::HiSpeedChanges: return TimelineRowType::HiSpeed;
-		default: assert(false); return TimelineRowType::Count;
-		}
+		auto getRowType = [](auto&& List) { return TypeToEnum<TimelineRowToGenericList_t, std::integral_constant<GenericList, List>, TimelineRowType>; };
+		return ApplySingleGenericList(list, getRowType, TimelineRowType::Count, GetTagAsConstexpr_T{});
 	}
 
 	constexpr BranchType TimelineRowToBranchType(TimelineRowType rowType)
 	{
-		return
-			(rowType == TimelineRowType::Notes_Normal) ? BranchType::Normal :
-			(rowType == TimelineRowType::Notes_Expert) ? BranchType::Expert :
-			(rowType == TimelineRowType::Notes_Master) ? BranchType::Master : BranchType::Count;
+		return IsEnumInBound(rowType) ? ListBranchType(TimelineRowToGenericList(rowType)) : BranchType::Count;
+	}
+
+	constexpr b8 IsTimelineRowNotImplemented(TimelineRowType rowType)
+	{
+		return (rowType == TimelineRowType::Notes_Expert || rowType == TimelineRowType::Notes_Master);
 	}
 
 	struct TimelineRegion : Rect
@@ -280,8 +271,22 @@ namespace PeepoDrumKit
 			inline Beat GetMin() const { return ClampBot(Min(CursorBeatHead, CursorBeatTail), Beat::Zero()); }
 			inline Beat GetMax() const { return ClampBot(Max(CursorBeatHead, CursorBeatTail), Beat::Zero()); }
 		} LongNotePlacement = {};
-		b8 PlaceBalloonBindingDownThisFrame = false, PlaceBalloonBindingDownLastFrame = false;
-		b8 PlaceDrumrollBindingDownThisFrame = false, PlaceDrumrollBindingDownLastFrame = false;
+
+		struct PlaceBindings {
+			b8 Balloon, Drumroll, RollPa, RollClap;
+			constexpr b8 AnyRollNonBalloon() const { return Drumroll || RollPa || RollClap; }
+			constexpr b8 AnyRoll() const { return Balloon || AnyRollNonBalloon(); }
+
+			constexpr PlaceBindings PressedSince(const PlaceBindings& last) const
+			{
+				return { !last.Balloon && Balloon, !last.Drumroll && Drumroll, !last.RollPa && RollPa, !last.RollClap && RollClap };
+			}
+			constexpr PlaceBindings ReleasedSince(const PlaceBindings& last) const
+			{
+				return last.PressedSince(*this);
+			}
+		};
+		PlaceBindings PlaceBindingsDownThisFrame = {}, PlaceBindingsDownLastFrame = {};
 
 		enum class BoxSelectionAction : u8 { Clear, Add, Sub, XOR };
 		static constexpr BoxSelectionAction GetBoxSelectionAction(const ImGuiIO& io)
@@ -358,6 +363,7 @@ namespace PeepoDrumKit
 
 		void StartEndRangeSelectionAtCursor(ChartContext& context);
 		void PlayNoteSoundAndHitAnimationsAtBeat(ChartContext& context, Beat cursorBeat);
+		void ScrollToCursor(ChartContext& context);
 
 		void ExecuteClipboardAction(ChartContext& context, ClipboardAction action);
 		void ExecuteSelectionAction(ChartContext& context, SelectionAction action, const SelectionActionParam& param);
@@ -389,7 +395,7 @@ namespace PeepoDrumKit
 	template <GenericList List>
 	void ChartTimeline::ExecuteConvertSelectionToEvents(ChartContext& context)
 	{
-		using TEvent = GenericListStructType<List>;
+		using TEvent = GenericListItemType<List>;
 		static constexpr bool isLongEvent = IsMemberAvailable<TEvent, GenericMember::Beat_Duration>;
 		ChartCourse& course = *context.ChartSelectedCourse;
 

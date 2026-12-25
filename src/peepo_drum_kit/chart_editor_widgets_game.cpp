@@ -432,8 +432,9 @@ namespace PeepoDrumKit
 		i32 BarIndex;
 	};
 
+	// perBarFunc: Both `ControlFlow::Fallthrough` & `ControlFlow::ContinueFromNext` go to the next bar
 	template <typename Func>
-	static void ForEachBarOnNoteLane(const ChartCourse& course, BranchType branch, CourseBeatRange range, std::function<vec2(Complex)> scrollPosToView, Func perBarFunc)
+	static ControlFlow ForEachBarOnNoteLane(const ChartCourse& course, BranchType branch, CourseBeatRange range, std::function<vec2(Complex)> scrollPosToView, Func perBarFunc)
 	{
 		BeatSortedForwardIterator<TempoChange> tempoChangeIt {};
 		BeatSortedForwardIterator<ScrollChange> scrollChangeIt {};
@@ -442,28 +443,31 @@ namespace PeepoDrumKit
 		BeatSortedForwardIterator<JPOSScrollChange> JPOSscrollChangeIt {};
 		BeatSortedForwardIterator<HiSpeedChange> hiSpeedChangeIt{};
 
-		course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
+		return course.TempoMap.ForEachBeatBar([&](const SortedTempoMap::ForEachBeatBarData& it)
 		{
 			if (!range.Contains(it.Beat))
-				return ControlFlow::Break;
+				return ControlFlow::Return;
 
 			if (!it.IsBar)
-				return ControlFlow::Continue;
+				return ControlFlow::ContinueFromNext;
 
-			if (!VisibleOrDefault(barLineChangeIt.Next(course.BarLineChanges.Sorted, it.Beat)))
-				return ControlFlow::Continue;
+			if (!VisibleOrDefault(barLineChangeIt.Next(course.BarLineChanges, it.Beat)))
+				return ControlFlow::ContinueFromNext;
 
 			const Time time = course.TempoMap.BeatToTime(it.Beat);
-			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, it.Beat));
-			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, it.Beat));
-			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, it.Beat));
+			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed, it.Beat));
+			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges, it.Beat));
+			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes, it.Beat));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
-			perBarFunc(ForEachBarLaneData { it.Beat, time,
-				TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, it.Beat)),
+
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perBarFunc, ForEachBarLaneData { it.Beat, time,
+				TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo, it.Beat)),
 				hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollType,
 				it.BarIndex });
+			if (flow != ControlFlow::Fallthrough)
+				return flow;
 
-			return ControlFlow::Continue;
+			return ControlFlow::ContinueFromNext;
 		});
 	}
 
@@ -474,7 +478,7 @@ namespace PeepoDrumKit
 	};
 
 	template <typename Func>
-	static void ForEachNoteOnNoteLane(ChartCourse& course, BranchType branch, std::function<vec2(Complex)> scrollPosToView, Func perNoteFunc)
+	static ControlFlow ForEachNoteOnNoteLane(ChartCourse& course, BranchType branch, b8 rollStretch, std::function<vec2(Complex)> scrollPosToView, Func perNoteFunc)
 	{
 		BeatSortedForwardIterator<TempoChange> tempoChangeIt {};
 		BeatSortedForwardIterator<HiSpeedChange> hiSpeedChangeIt{};
@@ -489,31 +493,34 @@ namespace PeepoDrumKit
 			const Time head = (course.TempoMap.BeatToTime(beat) + note.TimeOffset);
 			const Beat beatTail = (note.BeatDuration > Beat::Zero()) ? (beat + note.BeatDuration) : beat;
 			const Time tail = (note.BeatDuration > Beat::Zero()) ? (course.TempoMap.BeatToTime(beatTail) + note.TimeOffset) : head;
-			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beat));
-			// const Complex hiSpeedTail = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed.Sorted, beatTail));
-			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beat));
-			// const Complex scrollSpeedTail = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges.Sorted, beatTail));
-			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beat));
-			const auto scrollTypeTail = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes.Sorted, beatTail));
+			const Complex hiSpeed = HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed, beat));
+			const Complex hiSpeedTail = !rollStretch ? hiSpeed : HiSpeedOrDefault(hiSpeedChangeIt.Next(course.TempoMap.HiSpeed, beatTail));
+			const Complex scrollSpeed = ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges, beat));
+			const Complex scrollSpeedTail = !rollStretch ? scrollSpeed : ScrollOrDefault(scrollChangeIt.Next(course.ScrollChanges, beatTail));
+			const auto scrollType = ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes, beat));
+			const auto scrollTypeTail = !rollStretch ? scrollType : ScrollTypeOrDefault(scrollTypeIt.Next(course.ScrollTypes, beatTail));
 			const Complex hiSpeedAdapted = (scrollType == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeed;
-			// const Complex hiSpeedAdaptedTail = (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeedTail;
-			const Tempo tempo = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beat));
+			const Complex hiSpeedAdaptedTail = !rollStretch ? hiSpeedAdapted : (scrollTypeTail == ScrollMethod::NMSCROLL) ? Complex{ 1, 0 } : hiSpeedTail;
+			const Tempo tempo = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo, beat));
+			const Tempo tempoTail = !rollStretch ? tempo : TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo, beatTail));
+			const auto sudden = SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges, beat));
+			const auto suddenTail = !rollStretch ? sudden : SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges, beatTail));
 
-			// OpenTaiko uses the head's motion and #SUDDEN timing. Keep tail lookups for TJACOMPAT / ROLLSTRETCH.
-			// const Tempo tempoTail = TempoOrDefault(tempoChangeIt.Next(course.TempoMap.Tempo.Sorted, beatTail));
-			perNoteFunc(ForEachNoteLaneData {
+			auto flow = InvokeWithDefaultReturn<ControlFlow::Fallthrough>(perNoteFunc, ForEachNoteLaneData {
 				{
 					beat, head, tempo,
 					hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollType,
-					SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beat)),
+					sudden,
 				},
 				&note,
 				{
-					beatTail, tail, tempo,
-					hiSpeed, scrollSpeed, scrollPosToView(hiSpeedAdapted * scrollSpeed), scrollTypeTail,
-					SuddenOrDefault(SuddenChangeIt.Next(course.SuddenChanges.Sorted, beat)),
+					beatTail, tail, tempoTail,
+					hiSpeedTail, scrollSpeedTail, scrollPosToView(hiSpeedAdaptedTail * scrollSpeedTail), scrollTypeTail,
+					suddenTail,
 				},
 			});
+			if (flow >= ControlFlow::Break)
+				return (flow == ControlFlow::Return) ? ControlFlow::Return : ControlFlow::Fallthrough;
 		}
 	}
 
@@ -623,7 +630,7 @@ namespace PeepoDrumKit
 
 		// fetch 2nd next note, update current note
 		i32 lastFilled = 0;
-		ForEachNoteOnNoteLane(*this, branch, scrollPosToViews[0], [&](const ForEachNoteLaneData& dataIt)
+		ForEachNoteOnNoteLane(*this, branch, false, scrollPosToViews[0], [&](const ForEachNoteLaneData& dataIt)
 		{
 			if (getNoteData(1).OriginalNote != nullptr)
 				assignSingleNote();
@@ -794,7 +801,7 @@ namespace PeepoDrumKit
 
 			Camera.LaneRect = laneRectBase + vec2{ 0, iLane * GameLaneSlice.TotalHeight() };
 
-			const TempoMapAccelerationStructure& tempoChanges = course->TempoMap.AccelerationStructure;
+			const TempoMapAccessor& tempoChanges = course->TempoMap.Accessor;
 			const SortedJPOSScrollChangesList& jposScrollChanges = course->JPOSScrollChanges;
 			const std::vector<TempoChange>& tempos = course->TempoMap.Tempo.Sorted;
 			const SortedGoGoRangesList& gogoRanges = course->GoGoRanges;
@@ -803,7 +810,7 @@ namespace PeepoDrumKit
 			const BeatAndTime exactCursorBeatAndTime = context.GetCursorBeatAndTime(course, true);
 			const Time cursorTimeOrAnimated = isPlayback ? exactCursorBeatAndTime.Time : animatedCursorTime;
 			const Beat cursorBeatOrAnimatedTrunc = isPlayback ? exactCursorBeatAndTime.Beat : course->TempoMap.TimeToBeat(animatedCursorTime, true);
-			const auto cursorHBScrollBeatOrAnimated = course->TempoMap.BeatAndTimeToHBScrollBeatTick(cursorBeatOrAnimatedTrunc, cursorTimeOrAnimated);
+			const auto cursorHBScrollBeatOrAnimated = course->TempoMap.ToHBScrollBeat(cursorBeatOrAnimatedTrunc, cursorTimeOrAnimated);
 			const CourseBeatRange range = context.Chart.GetUsedBeatRangeFast(*course);
 
 			const auto* lastGogo = gogoRanges.TryFindLastAtBeat(cursorBeatOrAnimatedTrunc);
@@ -948,36 +955,37 @@ namespace PeepoDrumKit
 			Gui::End();
 #endif
 
+			const b8 rollStretch = (context.Chart.RollStretchViewType == ERollStretchViewType::Jiro2);
 			drawList->ChannelsSetCurrent(3);
-			ForEachNoteOnNoteLane(*course, branch, scrollPosToView, [&](const ForEachNoteLaneData& it)
+			ForEachNoteOnNoteLane(*course, branch, rollStretch, scrollPosToView, [&](const ForEachNoteLaneData& it)
 			{
 				vec2 laneHeadOrig = Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
-				vec2 laneTailOrig = (it.Tail.Beat == it.Beat) ? laneHeadOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
+				vec2 laneTailOrig = (it.Tail.Beat == it.Beat) ? laneHeadOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, cursorTimeOrAnimated, cursorHBScrollBeatOrAnimated, it.Tail.Time, it.Tail.Beat, it.Tail.Tempo, it.Tail.ScrollSpeed, it.Tail.ScrollType, pxWorldPer4Beats, context.Chart.ScrollSpeedViewType, tempoChanges, jposScrollChanges);
 
 				const Time timeSinceHeadHit = TimeSinceNoteHit(it.Time, cursorTimeOrAnimated);
 				const Time timeSinceTailHit = TimeSinceNoteHit(it.Tail.Time, cursorTimeOrAnimated);
 
 				// sudden move
 				Time positionTime = cursorTimeOrAnimated;
-				Complex positionHBScrollBeat = cursorHBScrollBeatOrAnimated;
+				auto positionHBScrollBeat = cursorHBScrollBeatOrAnimated;
 				Time positionTimeEnd = cursorTimeOrAnimated;
-				Complex positionHBScrollBeatEnd = cursorHBScrollBeatOrAnimated;
+				auto positionHBScrollBeatEnd = cursorHBScrollBeatOrAnimated;
 				Time suddenMoveOffsetHead = Time::FromMS(std::trunc(it.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveOffsetTail = Time::FromMS(std::trunc(it.Tail.Sudden.MovementOffset.ToMS())); // TJAP3 behavior
 				Time suddenMoveTimeHead = it.Time - suddenMoveOffsetHead;
-				Time suddenMoveTimeTail = it.Time - suddenMoveOffsetTail;
+				Time suddenMoveTimeTail = !rollStretch ? suddenMoveTimeHead : it.Tail.Time - suddenMoveOffsetTail;
 				b8 isPreMoveHead = !(cursorTimeOrAnimated >= suddenMoveTimeHead);
 				b8 isPreMoveTail = !(cursorTimeOrAnimated >= suddenMoveTimeTail);
 				if (isPreMoveHead) {
 					positionTime = suddenMoveTimeHead;
-					positionHBScrollBeat = course->TempoMap.BeatAndTimeToHBScrollBeatTick(course->TempoMap.TimeToBeat(positionTime, true), positionTime);
+					positionHBScrollBeat = course->TempoMap.ToHBScrollBeat(course->TempoMap.TimeToBeat(positionTime, true), positionTime);
 				}
 				if (isPreMoveTail) {
 					positionTimeEnd = suddenMoveTimeTail;
-					positionHBScrollBeatEnd = course->TempoMap.BeatAndTimeToHBScrollBeatTick(course->TempoMap.TimeToBeat(positionTimeEnd, true), positionTimeEnd);
+					positionHBScrollBeatEnd = course->TempoMap.ToHBScrollBeat(course->TempoMap.TimeToBeat(positionTimeEnd, true), positionTimeEnd);
 				}
 				vec2 laneHeadMove = !isPreMoveHead ? laneHeadOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTime, positionHBScrollBeat, it.Time, it.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
-				vec2 laneTailMove = !isPreMoveTail ? laneTailOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTimeEnd, positionHBScrollBeatEnd, it.Tail.Time, it.Tail.Beat, it.Tempo, it.ScrollSpeed, it.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
+				vec2 laneTailMove = !isPreMoveTail ? laneTailOrig : Camera.GetNoteCoordinatesLane(hitCirclePosLane, positionTimeEnd, positionHBScrollBeatEnd, it.Tail.Time, it.Tail.Beat, it.Tail.Tempo, it.Tail.ScrollSpeed, it.Tail.ScrollType, pxWorldPer4Beats, scrollPosViewType, tempoChanges, jposScrollChanges);
 
 				// TJAP3 behavior
 				laneHeadMove.y = laneHeadOrig.y;
@@ -985,7 +993,7 @@ namespace PeepoDrumKit
 
 				// sudden show
 				const Time suddenShowTimeHead = it.Time - it.Sudden.AppearanceOffset;
-				const Time suddenShowTimeTail = it.Time - it.Tail.Sudden.AppearanceOffset;
+				const Time suddenShowTimeTail = !rollStretch ? suddenShowTimeHead : it.Tail.Time - it.Tail.Sudden.AppearanceOffset;
 				b8 isVisibleHead = (cursorTimeOrAnimated >= suddenShowTimeHead);
 				b8 isVisibleTail = (cursorTimeOrAnimated >= suddenShowTimeTail);
 				b8 isVisibleBody = true;
@@ -1033,7 +1041,7 @@ namespace PeepoDrumKit
 				else {
 					if (TJA::GetSuddenActiveState(it.Sudden).HideRollActive)
 						isVisibleHead = isVisibleBody = false;
-					if (TJA::GetSuddenActiveState(it.Tail.Sudden).HideRollActive)
+					if (TJA::GetSuddenActiveState(!rollStretch ? it.Sudden : it.Tail.Sudden).HideRollActive)
 						isVisibleTail = isVisibleBody = false;
 					// 0-length body as tail
 					if (!isVisibleBody && !isVisibleHead && isVisibleTail) {
@@ -1068,10 +1076,11 @@ namespace PeepoDrumKit
 			});
 
 			b8 balloonPopCountDrawn = false; // prevent long pop count text from overlapping with long combo text
+			b8 cursorInfoShown = false;
 			const Beat drummrollHitInterval = GetGridBeatSnap(*Settings.General.DrumrollAutoHitBarDivision);
 			for (auto it = ReverseNoteDrawBuffer.rbegin(); it != ReverseNoteDrawBuffer.rend(); it++)
 			{
-				const auto game = course->GameTypeAt(it->OriginalNote->BeatTime);
+				const auto game = LastEventAtOrDefault<GenericList::GameTypeChanges>(*course, it->OriginalNote->BeatTime).Type;
 				const auto hit = GetBongoHit(it->OriginalNote->Type, game);
 				const Time timeSinceHit = TimeSinceNoteHit(it->Time, cursorTimeOrAnimated);
 				vec2 laneHeadDisplay = it->LaneHead;
@@ -1228,11 +1237,11 @@ namespace PeepoDrumKit
 								ImGui::TextUnformatted("Time: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{ return attr.Time.ToString(true); }));
 								ImGui::TextUnformatted("Internal Beat: " + fmt([&](const NoteAttr& attr, const vec2& pos)
-								{ return attr.Beat.ToString() + " beats"; }));
+								{ return attr.Beat.ToString(true, true) + " beats"; }));
 								ImGui::TextUnformatted("HBScroll Beat: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{
-									auto ticksHBScrollBeat = tempoChanges.ConvertBeatAndTimeToHBScrollBeatTickUsingLookupTableIndexing(attr.Beat, attr.Time);
-									return ASCII::ToString(ticksHBScrollBeat) + " beats";
+									auto ticksHBScrollBeat = tempoChanges.ToHBScrollBeat(attr.Beat, attr.Time);
+									return ASCII::ToString(ticksHBScrollBeat, true) + " beats";
 								}));
 								ImGui::TextUnformatted("Tempo: " + fmt([&](const NoteAttr& attr, const vec2& pos)
 								{ return ASCII::ToString(attr.Tempo.BPM) + " BPM"; }));
@@ -1261,6 +1270,17 @@ namespace PeepoDrumKit
 						drawBox({ hitBoxHead, TimelineSelectedNoteBoxBackgroundColor, TimelineSelectedNoteBoxBorderColor });
 						if (it->OriginalNote->BeatDuration > Beat::Zero())
 							drawBox({ hitBoxTail, TimelineSelectedNoteBoxBackgroundColor, TimelineSelectedNoteBoxBorderColor }, false);
+
+						if (!cursorInfoShown) {
+							Gui::SetCursorScreenPos(Camera.ScreenSpaceViewportRect.TL);
+							auto guiCursorX = Gui::GetCursorPosX();
+							ImGui::TextUnformatted("Current Time: " + cursorTimeOrAnimated.ToString(true));
+							Gui::SetCursorPosX(guiCursorX);
+							ImGui::TextUnformatted("Internal Beat: " + cursorBeatOrAnimatedTrunc.ToString(true, true) + " beats");
+							Gui::SetCursorPosX(guiCursorX);
+							ImGui::TextUnformatted("HBScroll Beat: " + ASCII::ToString(cursorHBScrollBeatOrAnimated, true) + " beats");
+							cursorInfoShown = true;
+						}
 
 						drawList->ChannelsSetCurrent(3);
 					}
